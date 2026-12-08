@@ -796,6 +796,13 @@ function buildConnectionsSummary(deps, req) {
       }
       if (!ativo) ativo = 'pix_manual';
     }
+    if (g.id === 'agenda') {
+      const agenda = deps.getGoogleCalendarStatus?.();
+      if (agenda?.connected) {
+        ativo = 'google_calendar';
+        provedores.google_calendar = { conta: { preenchido: true, mostra: agenda.email || 'Conta Google' } };
+      }
+    }
     if (g.id === 'mcp') {
       ativo = 'mcp_local';
       provedores.mcp_local = {
@@ -967,6 +974,12 @@ export function registerSystemRoutes(app, deps) {
       if (groupId === 'whatsapp' && providerId === 'ementaizap') {
         const { getEmentaiZapStatus } = await import('./whatsapp-dispatcher.mjs');
         return res.json(await getEmentaiZapStatus());
+      }
+      if (groupId === 'agenda' && providerId === 'google_calendar') {
+        // O Google Agenda guarda as credenciais no próprio cadastro, não em Conexões.
+        const { testGoogleCalendarConnection } = await import('./google-calendar.mjs');
+        const out = await testGoogleCalendarConnection();
+        return res.json(out.ok ? { ...out, message: `Conectado a "${out.calendarSummary}".` } : out);
       }
       if (groupId === 'email') {
         const { testarEmail } = await import('./email.mjs');

@@ -222,6 +222,7 @@ registerSystemRoutes(app, {
   getWhatsAppStatus,
   getVoiceConfig,
   getVoiceStudioStatus,
+  getGoogleCalendarStatus,
   callBYOK,
   mcpToolsCount: MCP_TOOLS.length,
 });
