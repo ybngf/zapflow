@@ -26,12 +26,15 @@ export function GoogleCalendarConnectionPanel({ initialStatus, refreshBootstrap,
       const out = await r.json();
       if (out.ok) {
         setStatus(out);
-        setClientId(out.clientId || '');
+        // Recarregar não apaga o que a pessoa colou e ainda não salvou.
+        setClientId((atual) => atual || out.clientId || '');
         setRedirectUri(out.redirectUri || '');
       }
     } catch {}
   }, []);
 
+  // Só na abertura: onToast e refreshBootstrap mudam a cada render do App (que consulta o
+  // WhatsApp a cada poucos segundos), e rodar de novo desfazia o que estava sendo digitado.
   useEffect(() => {
     loadStatus();
     const params = new URLSearchParams(window.location.search);
@@ -41,7 +44,8 @@ export function GoogleCalendarConnectionPanel({ initialStatus, refreshBootstrap,
     } else if (params.get('gcal') === 'error') {
       onToast(`Erro na conexão Google: ${params.get('reason') || 'autorização cancelada'}`);
     }
-  }, [loadStatus, onToast, refreshBootstrap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const auto = status?.automation;
 

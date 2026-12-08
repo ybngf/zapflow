@@ -399,7 +399,7 @@ export const CONNECTION_GROUPS = [
       {
         id: 'resend',
         nome: 'Resend',
-        resumo: 'Envia notificações, resumos do dia e cópias de propostas com entrega limpa.',
+        resumo: 'Envia avisos e propostas pela API do Resend.',
         ondePegar: { texto: 'Resend → API Keys', link: 'https://resend.com/api-keys' },
         campos: [
           { id: 'apiKey', rotulo: 'API key', secreto: true, exemplo: 're_…' },
