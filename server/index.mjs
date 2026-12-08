@@ -1,9 +1,19 @@
+import { comprimirMiddleware } from './comprimir.mjs';
 import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, getSetting, localDate, setSetting, uid } from './db.mjs';
+import { db, getSetting, localDate, setSetting, uid, fecharBoot, naUnidade, comUnidade, unidadeAtualId, versaoDosContatos } from './db.mjs';
+import { escolherUnidadeMiddleware, manterUnidade, conferirAcessoAUnidade, ID_UNIDADE_PRINCIPAL, idsDasUnidadesAtivas, ehDono } from './rede.mjs';
+import { registerRedeRoutes } from './rede-routes.mjs';
+import { registerEquipeRoutes } from './equipe-routes.mjs';
+import { exigirPermissaoMiddleware, filtrarBootstrap, filtrarMetricas } from './permissoes.mjs';
+import { alcanceMiddleware, atendeFila, consultaLiberada, filtroClienteDasMetricas, motivoContraAcaoDaConsulta, semReais, veValores } from './alcance.mjs';
+import { registerPerfilRoutes } from './perfil.mjs';
+import { registerVerComoRoutes, verComoMiddleware } from './ver-como.mjs';
+import { nivelEmpresaMiddleware, registerPadroesRoutes } from './padroes.mjs';
+import { auditoriaMiddleware } from './auditoria.mjs';
 import { handleInboundMessage, getAutoReplyConfig, saveAutoReplyConfig, pickRuleReply, pauseAutomation, resumeAutomation } from './inbound.mjs';
 import {
   securityHeadersMiddleware,
@@ -22,7 +32,46 @@ import {
   generateProposalForContact,
 } from './ai.mjs';
 import { NICHE_PACKS, queryDataJudProcess, auditLeadWebsite, runNutriAssessment } from './packs.mjs';
-import { connectWhatsApp, disconnectWhatsApp, resumeSavedSession, sendWhatsAppAudio } from './baileys.mjs';
+import { connectWhatsApp, disconnectWhatsApp, sendWhatsAppAudio } from './baileys.mjs';
+import { numeroDoTelefone, pastaDeMidia, retomarNumerosDaUnidade } from './wa-numeros.mjs';
+import { registerNumerosRoutes } from './wa-numeros-routes.mjs';
+import { registerMapaRoutes } from './mapa.mjs';
+import { registerOperacaoRoutes } from './operacao.mjs';
+import { registerChatInternoRoutes } from './chat-interno.mjs';
+import { registerFinanceiroRedeRoutes } from './financeiro-rede.mjs';
+import { registerRelatoriosRedeRoutes } from './relatorios-rede.mjs';
+import { registerAtendimentoRoutes, assumirSeLivre, autorDaMensagem } from './atendimento.mjs';
+import { registerSetoresRoutes } from './setores.mjs';
+import { registerNotasInternasRoutes, notasComoMensagens } from './notas-internas.mjs';
+import { registerRastroRoutes, autorDaRequisicao } from './rastro.mjs';
+import { registerProcessosRoutes } from './processos.mjs';
+import { registerAjustesRoutes } from './ajustes.mjs';
+import { registerAvisosRoutes, iniciarRodadaDeAvisos } from './avisos.mjs';
+import { registerTransferenciaRoutes } from './transferencia.mjs';
+import { registerCalendarioRoutes } from './calendario-empresa.mjs';
+import { registerCamposRoutes } from './campos.mjs';
+import { registerRegrasRoutes, iniciarRodadaDeRegras } from './regras.mjs';
+import { registerFunisRoutes } from './funis-rotas.mjs';
+import { registerCombinadosRoutes } from './combinados.mjs';
+import { listarFunis } from './funis.mjs';
+import { registerNegociacoesRoutes } from './negociacoes.mjs';
+import { registerClienteNoLoopRoutes, iniciarRodadaDoClienteNoLoop } from './cliente-no-loop.mjs';
+import { registerClientePaginaRoutes } from './cliente-pagina.mjs';
+import { registerRecursosRoutes, iniciarRodadaDeRecursos } from './recursos.mjs';
+import { registerCarteiraRoutes, iniciarRodadaDaCarteira } from './carteira.mjs';
+import { registerDesligamentoRoutes } from './desligamento.mjs';
+import { registerRateiosRoutes } from './rateios.mjs';
+import { registerCatalogoEmpresaRoutes, guardaDoCatalogo } from './catalogo-empresa.mjs';
+import { agentesDonoMiddleware, gereAgentes, marcarCriador, podeMexerNoDele } from './agentes-dono.mjs';
+import { registerBackupRoutes } from './backup-unidade.mjs';
+import { registerCentralGestaoRoutes } from './central-gestao.mjs';
+import { registerHorasRoutes } from './horas.mjs';
+import { registerComissoesRoutes } from './comissoes.mjs';
+import { registerOperacaoEquipeRoutes } from './equipe.mjs';
+import { registerMesaRoutes } from './mesa.mjs';
+import { registerPacotesRoutes } from './pacotes.mjs';
+import { registerDependenciasRoutes } from './dependencias.mjs';
+import { registerContratosRoutes, aceitarProposta, recusarProposta, aoCriarProposta, aoEnviarProposta, copiarDetalhes } from './contratos.mjs';
 import {
   sendWhatsAppTextUnified as sendWhatsAppText,
   getWhatsAppStatusUnified as getWhatsAppStatus,
@@ -37,7 +86,7 @@ import { validateCatalogPayload } from './intel/catalog-runtime.mjs';
 import { playbooksForBootstrap, CRM_MODULES } from './niche-playbooks.mjs';
 import { consultQuery, CONSULT_SUGGESTIONS, getMindMap, applyConsultAction } from './consult.mjs';
 import { registerTrackingRoutes } from './tracking.mjs';
-import { registerSystemRoutes, readSystemConfig } from './garimpo-system.mjs';
+import { registerSystemRoutes, readSystemConfig, detectImageTypeFromMagic } from './garimpo-system.mjs';
 import { registerDocTemplateRoutes } from './doc-templates.mjs';
 import { registerFinanceV3Routes } from './finance-routes-v3.mjs';
 import { computeFinancialOverview, syncLegacyExpenseToFinance, syncOrderToFinance } from './finance-v3.mjs';
@@ -48,6 +97,8 @@ import { listKanbanHistory, moveKanbanCard, recordKanbanHistory, updateBoardStag
 import { fetchGitHubSkill } from './agent-skills.mjs';
 import { createAgentUpdateHandler } from './agent-update.mjs';
 import { getGoogleCalendarStatus, listMeetingsDetailed, registerGoogleCalendarRoutes } from './google-calendar.mjs';
+// Por último: os índices precisam de todas as tabelas já criadas pelos módulos acima.
+import './indices.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -55,21 +106,61 @@ const PORT = Number(process.env.PORT || 4180);
 
 const app = express();
 app.disable('x-powered-by');
+// Rota casa só com o caminho exato: /api/Contacts ou /api/contacts/ não chegam no mesmo handler
+// de /api/contacts. As travas de alcance, valores, agentes e catálogo olham o caminho; se o
+// roteador aceitasse variações, bastava trocar uma letra para passar por fora delas.
+app.set('case sensitive routing', true);
+app.set('strict routing', true);
 // Confia no X-Forwarded-* só quando quem conecta é um proxy da rede local ou
 // privada (Traefik do Dokploy, Nginx na mesma máquina, rede do Docker). Quem
 // acessa direto por http://IP:4180 não consegue forjar IP nem protocolo.
 // Proxy em outro endereço: TRUST_PROXY=<ip ou número de saltos>.
 const TRUST_PROXY = process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal';
 app.set('trust proxy', /^\d+$/.test(TRUST_PROXY) ? Number(TRUST_PROXY) : TRUST_PROXY === 'true' ? true : TRUST_PROXY);
+// Primeiro filtro: em qual unidade esta requisição roda (banco, configurações, tudo).
+app.use(escolherUnidadeMiddleware);
 app.use(securityHeadersMiddleware);
 app.use(strictCorsMiddleware);
+// Corpo de requisição comprimido em Brotli (Content-Encoding: br) é recusado antes de ser lido:
+// o decodificador Brotli do Node (1.0.3 a 1.2.0) tem falha crítica (CVE-2026-111497, "node2shell").
+// Navegador, WhatsApp, Meta e Pix não mandam corpo comprimido; só gzip/deflate continuam aceitos.
+app.use((req, res, next) => {
+  const enc = String(req.headers['content-encoding'] || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  if (enc.some((e) => !['identity', 'gzip', 'x-gzip', 'deflate'].includes(e))) {
+    res.setHeader('Connection', 'close');
+    return res.status(415).json({ ok: false, error: 'Codificação de corpo não aceita.' });
+  }
+  next();
+});
+app.use(comprimirMiddleware);
 const captureTrackingBody = (req, _res, buffer) => {
   if (req.path === '/t/collect') req.trackingRawBody = buffer;
   if (req.path === '/api/whatsapp/webhook') req.rawBody = buffer; // assinatura da Meta é sobre os bytes crus
 };
-app.use(express.json({ limit: '10mb', verify: captureTrackingBody }));
+app.use(manterUnidade(express.json({ limit: '10mb', verify: captureTrackingBody })));
 registerAuthRoutes(app);
 app.use(requireAuthMiddleware);
+// "Ver como": a requisição passa a ser da pessoa vista (só leitura). Antes da escolha da unidade.
+app.use(verComoMiddleware);
+// Depois do login: a pessoa só fica numa unidade que ela pode abrir.
+app.use(conferirAcessoAUnidade);
+
+// Auditoria (registra ao terminar a resposta) e permissões do cargo.
+app.use(auditoriaMiddleware);
+app.use(exigirPermissaoMiddleware);
+// Alcance do cargo (meus / equipe / unidade) e valores em R$, aplicados na saída da API.
+app.use(alcanceMiddleware);
+// Padrões da empresa: ?nivel=empresa nas Conexões lê e grava o padrão (não a unidade).
+app.use(nivelEmpresaMiddleware);
+
+// Empresas, unidades, cargos, pessoas e auditoria da rede.
+registerVerComoRoutes(app);
+registerPadroesRoutes(app);
+registerRedeRoutes(app);
+registerEquipeRoutes(app);
+// Meu perfil (foto, nome, telefone, assinatura, avisos): cada um o seu.
+registerPerfilRoutes(app);
+registerBackupRoutes(app, express);
 
 const MEDIA_DIR = path.resolve(__dirname, '..', 'data', 'media');
 fs.mkdirSync(MEDIA_DIR, { recursive: true });
@@ -78,7 +169,7 @@ fs.mkdirSync(MEDIA_DIR, { recursive: true });
 app.post('/mcp', mcpRateLimiter, handleMcpRequest);
 app.get('/api/mcp/info', (_req, res) => {
   res.json({
-    endpoint: `http://127.0.0.1:${PORT}/mcp`,
+    endpoint: comUnidade(`http://127.0.0.1:${PORT}/mcp`),
     token: getSetting('mcp_token', ''),
     tools: MCP_TOOLS,
   });
@@ -90,8 +181,34 @@ app.post('/api/mcp/rotate-token', (_req, res) => {
 });
 
 // --- Static audio & media files (TTS / mic recordings / photos) ---
-app.use('/api/audio', express.static(AUDIO_DIR));
-app.use('/api/media', express.static(MEDIA_DIR));
+// Arquivos que chegaram de fora: abertos numa "caixa de areia" (sem script, sem formulário, sem página),
+// e o que não é foto ou áudio é sempre baixado, nunca aberto no navegador com a sessão do atendente.
+const INLINE_MEDIA = /\.(jpe?g|png|webp|ogg|mp3|m4a|wav|webm)$/i;
+const mediaStaticOptions = {
+  dotfiles: 'deny',
+  index: false,
+  redirect: false,
+  setHeaders(res, filePath) {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; sandbox");
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    if (!INLINE_MEDIA.test(filePath)) res.setHeader('Content-Disposition', 'attachment');
+  },
+};
+app.use('/api/audio', manterUnidade(express.static(AUDIO_DIR, mediaStaticOptions)));
+// Mídia recebida e enviada: cada unidade lê só a própria pasta.
+const estaticosDeMidia = new Map();
+app.use(
+  '/api/media',
+  manterUnidade((req, res, next) => {
+    const dir = pastaDeMidia(unidadeAtualId());
+    if (!estaticosDeMidia.has(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+      estaticosDeMidia.set(dir, express.static(dir, mediaStaticOptions));
+    }
+    return estaticosDeMidia.get(dir)(req, res, next);
+  })
+);
 
 // --- Rastreamento de origem (UTM / gclid) + Base de clientes ---
 registerTrackingRoutes(app, {
@@ -114,6 +231,9 @@ registerDocTemplateRoutes(app, { callBYOK });
 registerFinanceV3Routes(app);
 
 // --- Catálogo 3.0 (Produtos/Serviços, Composição, Estoque, Fornecedores & Reposição) ---
+// Itens do catálogo da empresa: nome e descrição só mudam na Central; preço, se a empresa liberar.
+app.use(guardaDoCatalogo);
+app.use(agentesDonoMiddleware);
 registerCatalogV3Routes(app);
 
 // --- Google Calendar & Google Meet + Agenda Completa ---
@@ -125,13 +245,14 @@ app.get('/api/metrics/unified', async (req, res) => {
   const origin = `${req.protocol}://${req.get('host')}`;
   const voiceStatus = await getVoiceStudioStatus();
   const unified = computeUnifiedMetrics({
+    filtroCliente: filtroClienteDasMetricas(req),
     days,
     whatsappStatus: getWhatsAppStatus(),
     voiceStatus,
     publicApisCount: PUBLIC_API_CATALOG.length,
     googleCalendarStatus: getGoogleCalendarStatus(origin),
   });
-  res.json({ ok: true, ...unified });
+  res.json({ ok: true, ...filtrarMetricas(unified, req.permissoes) });
 });
 
 // --- Kanban Transacional (Comercial & Operacional) ---
@@ -159,6 +280,22 @@ app.get('/api/kanban/history', (req, res) => {
   });
   res.json({ ok: true, history: items });
 });
+
+function lerEstoqueBaixo() {
+  return db
+    .prepare(
+      `SELECT p.*, s.name as supplier_name, s.phone as supplier_phone
+       FROM products p
+       LEFT JOIN suppliers s ON s.id = p.supplier_id
+       WHERE p.active = 1 AND p.stock >= 0 AND p.stock <= p.min_stock
+       ORDER BY p.stock ASC`
+    )
+    .all();
+}
+
+function estoqueBaixoDoDia() {
+  return { date: localDate(), ordersCount: 0, totalSales: 0, totalReceivedToday: 0, totalExpenses: 0, netProfit: 0, operatingResultToday: 0, lowStock: lerEstoqueBaixo(), summaryText: '', parcial: true };
+}
 
 function computeDailyClose() {
   const today = localDate();
@@ -226,7 +363,11 @@ function computeDailyClose() {
 
 // --- Bootstrap (single initial fetch for fast UI) ---
 // Lista leve de contatos: a tela de conversas consulta a cada poucos segundos para mostrar mensagens novas.
-app.get('/api/contacts', (_req, res) => {
+app.get('/api/contacts', (req, res) => {
+  // Com ?versao= igual à de agora, nada mudou: responde 204 sem montar a lista.
+  const versao = versaoDosContatos();
+  res.set('X-Contatos-Versao', versao);
+  if (req.query?.versao && String(req.query.versao) === versao) return res.status(204).end();
   res.json(
     db.prepare('SELECT * FROM contacts ORDER BY sort_order ASC, COALESCE(last_message_at, created_at) DESC').all().map((c) => ({
       ...c,
@@ -238,6 +379,8 @@ app.get('/api/contacts', (_req, res) => {
 app.get('/api/bootstrap', async (req, res) => {
   const days = Math.max(1, Math.min(365, Number(req.query?.days) || 30));
   const origin = `${req.protocol}://${req.get('host')}`;
+  // Lida antes da lista: se algo gravar no meio, a próxima pergunta "mudou?" já pega.
+  const versaoContatosAntes = versaoDosContatos();
   const contacts = db.prepare('SELECT * FROM contacts ORDER BY sort_order ASC, COALESCE(last_message_at, created_at) DESC').all().map((c) => ({
     ...c,
     dossier: JSON.parse(c.dossier_json || '{}'),
@@ -246,8 +389,10 @@ app.get('/api/bootstrap', async (req, res) => {
     ...a,
     tools: JSON.parse(a.tools_json || '[]'),
     skills: JSON.parse(a.skills_json || '[]'),
+    podeMexer: podeMexerNoDele(req, a.criado_por),
+    meu: Boolean(a.criado_por) && a.criado_por === req.authUser?.id,
   }));
-  const importedAgentSkills = getSetting('agent_skills_imported', []);
+  const importedAgentSkills = (getSetting('agent_skills_imported', []) || []).map((s) => ({ ...s, podeMexer: podeMexerNoDele(req, s.criadoPor), meu: Boolean(s.criadoPor) && s.criadoPor === req.authUser?.id }));
   const companyProfile = getSetting('company_profile', {
     companyName: '',
     segment: '',
@@ -274,9 +419,10 @@ app.get('/api/bootstrap', async (req, res) => {
   const suppliers = db.prepare('SELECT * FROM suppliers ORDER BY created_at DESC').all();
   const orders = db.prepare('SELECT * FROM orders ORDER BY sort_order ASC, created_at DESC').all();
   const expenses = db.prepare('SELECT * FROM expenses ORDER BY created_at DESC').all();
-  const customTools = db.prepare('SELECT * FROM custom_tools ORDER BY created_at DESC').all().map((t) => ({
+  // Cabeçalhos das ferramentas levam chave (Authorization, X-Api-Key): a tela só precisa dos nomes.
+  const customTools = db.prepare('SELECT * FROM custom_tools ORDER BY created_at DESC').all().map(({ headers_json, ...t }) => ({
     ...t,
-    headers: JSON.parse(t.headers_json || '{}'),
+    headers: mascararCabecalhos(headers_json),
   }));
   const aiCfg = getSetting('ai_config', {});
   const pixCfg = getSetting('pix_config', { key: '', merchantName: 'ZAPFLOW', city: 'SAO PAULO' });
@@ -284,6 +430,7 @@ app.get('/api/bootstrap', async (req, res) => {
   const whatsappStatus = getWhatsAppStatus();
   const googleCalendar = getGoogleCalendarStatus(origin);
   const unifiedMetrics = computeUnifiedMetrics({
+    filtroCliente: filtroClienteDasMetricas(req),
     days,
     whatsappStatus,
     voiceStatus,
@@ -291,10 +438,14 @@ app.get('/api/bootstrap', async (req, res) => {
     googleCalendarStatus: googleCalendar,
   });
 
-  res.json({
+  // O que o cargo não pode ver sai zerado (mesmo formato, sem dados).
+  res.set('X-Contatos-Versao', versaoContatosAntes);
+  res.json(filtrarBootstrap({
     contacts,
+    contatosVersao: versaoContatosAntes,
     agents,
     importedAgentSkills,
+    gereAgentes: gereAgentes(req),
     companyProfile,
     workflows,
     products,
@@ -310,24 +461,37 @@ app.get('/api/bootstrap', async (req, res) => {
     nichePlaybooks: playbooksForBootstrap(),
     crmModules: CRM_MODULES,
     commercialStages: getSetting('commercial_stages', []),
+    funis: listarFunis(),
     operationalStages: getSetting('operational_stages', []),
     kanbanHistory: listKanbanHistory({ limit: 50 }),
-    dailyClose: computeDailyClose(),
+    // No bootstrap vai só o estoque baixo (o resto é do PDF, que busca /api/daily-close na hora).
+    dailyClose: estoqueBaixoDoDia(),
     unifiedMetrics,
     googleCalendar,
     packs: NICHE_PACKS,
     activePacks: getSetting('active_packs', []),
     whatsapp: whatsappStatus,
-    voiceConfig: getVoiceConfig(),
+    voiceConfig: mascararVoz(getVoiceConfig()),
     voiceStatus,
     pixConfig: pixCfg,
     aiConfig: { ...aiCfg, hasKey: Boolean(aiCfg.apiKey), apiKey: aiCfg.apiKey ? '••••••••' + aiCfg.apiKey.slice(-4) : '' },
     consultAi: getConsultAiStatus(),
     systemConfig: readSystemConfig(),
     workspace: getSetting('workspace_profile', {}),
-    mcp: { endpoint: `http://127.0.0.1:${PORT}/mcp`, token: getSetting('mcp_token', ''), toolsCount: MCP_TOOLS.length },
-  });
+    mcp: { endpoint: comUnidade(`http://127.0.0.1:${PORT}/mcp`), token: getSetting('mcp_token', ''), toolsCount: MCP_TOOLS.length },
+  }, req.permissoes));
 });
+
+// Segredos que nunca voltam para o navegador: só o fim, para a pessoa reconhecer qual é.
+const mascarar = (v) => (v ? '••••••••' + String(v).slice(-4) : '');
+function mascararCabecalhos(json) {
+  let h = {};
+  try {
+    h = JSON.parse(json || '{}') || {};
+  } catch {}
+  return Object.fromEntries(Object.keys(h).map((k) => [k, h[k] ? '••••••••' : '']));
+}
+const mascararVoz = (v) => ({ ...v, elevenLabsKey: mascarar(v?.elevenLabsKey) });
 
 // --- Voice & Audio (Built-in Neural PT-BR + ElevenLabs / OpenAI / Optional VoiceStudio) ---
 app.get('/api/voice/status', async (_req, res) => res.json(await getVoiceStudioStatus()));
@@ -346,7 +510,7 @@ app.post('/api/settings/voice', (req, res) => {
     autoVoiceReply: Boolean(incoming.autoVoiceReply),
   };
   setSetting('voice_config', next);
-  res.json({ ok: true, voiceConfig: next });
+  res.json({ ok: true, voiceConfig: mascararVoz(next) });
 });
 
 // --- Pix Config & Charge ---
@@ -366,9 +530,58 @@ app.post('/api/whatsapp/connect', async (_req, res) => res.json(await connectWha
 app.post('/api/whatsapp/disconnect', async (req, res) => res.json(await disconnectWhatsApp(Boolean(req.body?.wipe))));
 
 registerWhatsAppWebhookRoutes(app, {
-  onIncomingMessage: ({ phone, name, text, waId }) =>
-    handleInboundMessage({ phone, name, text, waId, send: (reply) => sendWhatsAppText(phone, reply) }),
+  // A mensagem entra pelo número dono do webhook, e a resposta sai por ele.
+  onIncomingMessage: ({ phone, name, text, waId, numero }) =>
+    handleInboundMessage({
+      phone,
+      name,
+      text,
+      waId,
+      numeroId: numero?.id || null,
+      respostaAutomatica: numero ? Boolean(numero.resposta_automatica) : true,
+      send: (reply) => sendWhatsAppText(phone, reply, { numeroId: numero?.id || null }),
+    }),
 });
+registerNumerosRoutes(app);
+registerAtendimentoRoutes(app);
+registerSetoresRoutes(app);
+registerNotasInternasRoutes(app);
+registerRastroRoutes(app);
+registerContratosRoutes(app);
+registerProcessosRoutes(app);
+registerAjustesRoutes(app);
+registerAvisosRoutes(app);
+registerTransferenciaRoutes(app);
+registerCalendarioRoutes(app);
+registerCamposRoutes(app);
+registerRegrasRoutes(app);
+registerFunisRoutes(app);
+registerCombinadosRoutes(app);
+registerNegociacoesRoutes(app);
+registerClienteNoLoopRoutes(app);
+registerClientePaginaRoutes(app);
+registerRecursosRoutes(app);
+iniciarRodadaDeRecursos();
+registerCarteiraRoutes(app);
+registerDesligamentoRoutes(app);
+registerRateiosRoutes(app);
+registerCatalogoEmpresaRoutes(app);
+iniciarRodadaDaCarteira();
+registerHorasRoutes(app);
+registerComissoesRoutes(app);
+registerOperacaoEquipeRoutes(app);
+registerMesaRoutes(app);
+registerPacotesRoutes(app);
+registerDependenciasRoutes(app);
+registerCentralGestaoRoutes(app);
+iniciarRodadaDoClienteNoLoop();
+iniciarRodadaDeRegras();
+iniciarRodadaDeAvisos();
+registerMapaRoutes(app);
+registerOperacaoRoutes(app);
+registerChatInternoRoutes(app);
+registerFinanceiroRedeRoutes(app);
+registerRelatoriosRedeRoutes(app);
 
 // --- Resposta automática por regras ---
 app.get('/api/settings/auto-reply', (_req, res) => res.json(getAutoReplyConfig()));
@@ -390,8 +603,12 @@ app.post('/api/settings/ai', (req, res) => {
     autoReply: incoming.autoReply ?? cur.autoReply ?? true,
     autoDossier: incoming.autoDossier ?? cur.autoDossier ?? true,
   };
-  if (typeof incoming.apiKey === 'string' && !incoming.apiKey.startsWith('••••')) {
-    next.apiKey = incoming.apiKey.trim();
+  const chaveNova = typeof incoming.apiKey === 'string' && incoming.apiKey.trim() && !incoming.apiKey.startsWith('••••');
+  if (chaveNova) next.apiKey = incoming.apiKey.trim();
+  // A chave foi dada para um endereço. Trocou o endereço sem dar a chave de novo: não leva a
+  // chave salva junto (senão quem só mexe nas configurações mandava a chave para outro servidor).
+  if (!chaveNova && cur.apiKey && String(next.baseUrl || '').trim() !== String(cur.baseUrl || '').trim()) {
+    return res.status(400).json({ ok: false, error: 'Você trocou o endereço da IA: informe a chave de novo.', code: 'CHAVE_DE_NOVO' });
   }
   setSetting('ai_config', next);
   res.json({ ok: true, hasKey: Boolean(next.apiKey) });
@@ -452,6 +669,7 @@ app.post('/api/custom-tools', (req, res) => {
     sample,
     now
   );
+  marcarCriador('custom_tools', id, req);
   res.json({
     id,
     name,
@@ -583,13 +801,21 @@ app.get('/api/consult/method', async (_req, res) => {
   }
 });
 
+// Cada consulta é de quem fez. As antigas sem dono ficam com o dono da rede (e a integração por token).
+function quemConsulta(req) {
+  // No "ver como", a Consulta da pessoa vista não aparece (é particular): quem olha vê uma lista vazia.
+  if (req.verComoPor) return { id: `ver-como:${req.verComoPor.id}`, legado: false };
+  if (req.authType === 'session' && req.authUser) return { id: req.authUser.id, legado: ehDono(req.authUser) };
+  return { id: 'integracao', legado: true };
+}
+
 app.get('/api/consult/chats', async (req, res) => {
   try {
     const { listConsultChats, getConsultChatsCounts } = await import('./consult-history.mjs');
     const rawArch = String(req.query.archived || '0');
     const archived = rawArch === 'all' ? 'all' : rawArch === '1' || rawArch === 'true';
     const limit = Number(req.query.limit) || 20;
-    res.json({ ok: true, items: listConsultChats(limit, { archived }), counts: getConsultChatsCounts() });
+    res.json({ ok: true, items: listConsultChats(limit, { archived }, quemConsulta(req)), counts: getConsultChatsCounts(quemConsulta(req)) });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -598,7 +824,7 @@ app.get('/api/consult/chats', async (req, res) => {
 app.get('/api/consult/chats/:id', async (req, res) => {
   try {
     const { getConsultChat } = await import('./consult-history.mjs');
-    const chat = getConsultChat(req.params.id);
+    const chat = getConsultChat(req.params.id, quemConsulta(req));
     if (!chat) return res.status(404).json({ ok: false, error: 'Não achei.' });
     res.json({ ok: true, chat });
   } catch (err) {
@@ -609,7 +835,7 @@ app.get('/api/consult/chats/:id', async (req, res) => {
 app.post('/api/consult/chats', async (req, res) => {
   try {
     const { upsertConsultChat } = await import('./consult-history.mjs');
-    const out = upsertConsultChat(req.body || {});
+    const out = upsertConsultChat(req.body || {}, quemConsulta(req));
     res.json(out);
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -619,7 +845,7 @@ app.post('/api/consult/chats', async (req, res) => {
 app.post('/api/consult/chats/:id/save', async (req, res) => {
   try {
     const { pinConsultChat } = await import('./consult-history.mjs');
-    const out = pinConsultChat(req.params.id);
+    const out = pinConsultChat(req.params.id, quemConsulta(req));
     if (!out.ok) return res.status(404).json(out);
     res.json(out);
   } catch (err) {
@@ -630,7 +856,7 @@ app.post('/api/consult/chats/:id/save', async (req, res) => {
 app.post('/api/consult/chats/:id/archive', async (req, res) => {
   try {
     const { archiveConsultChat } = await import('./consult-history.mjs');
-    const out = archiveConsultChat(req.params.id, true);
+    const out = archiveConsultChat(req.params.id, true, quemConsulta(req));
     if (!out.ok) return res.status(404).json(out);
     res.json(out);
   } catch (err) {
@@ -641,7 +867,7 @@ app.post('/api/consult/chats/:id/archive', async (req, res) => {
 app.post('/api/consult/chats/:id/unarchive', async (req, res) => {
   try {
     const { archiveConsultChat } = await import('./consult-history.mjs');
-    const out = archiveConsultChat(req.params.id, false);
+    const out = archiveConsultChat(req.params.id, false, quemConsulta(req));
     if (!out.ok) return res.status(404).json(out);
     res.json(out);
   } catch (err) {
@@ -652,7 +878,7 @@ app.post('/api/consult/chats/:id/unarchive', async (req, res) => {
 app.delete('/api/consult/chats/:id', async (req, res) => {
   try {
     const { deleteConsultChat } = await import('./consult-history.mjs');
-    res.json(deleteConsultChat(req.params.id));
+    res.json(deleteConsultChat(req.params.id, quemConsulta(req)));
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -812,9 +1038,12 @@ app.get('/api/consult/tools', async (req, res) => {
 app.post('/api/consult', async (req, res) => {
   const question = String(req.body?.question || req.body?.q || '').trim();
   if (!question) return res.status(400).json({ ok: false, error: 'Digite uma pergunta.' });
+  if (!consultaLiberada(req)) {
+    return res.json({ ok: true, bloqueada: true, answer: 'A Consulta lê os clientes da unidade inteira, e o seu cargo vê só parte deles. Para usar, o gestor libera "Clientes: a unidade toda" no seu cargo.', sources: [] });
+  }
   try {
     const out = await consultQuery(question, req.body?.context || null);
-    res.json(out);
+    res.json(veValores(req) ? out : semReais(out));
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || 'Falha na consulta.' });
   }
@@ -823,6 +1052,8 @@ app.post('/api/consult', async (req, res) => {
 app.post('/api/consult/action', (req, res) => {
   try {
     if (req.body?.confirmed !== true) return res.status(409).json({ok:false,error:'Confirme a ação na Consulta.'});
+    const motivo = !consultaLiberada(req) ? 'Seu cargo não usa a Consulta.' : motivoContraAcaoDaConsulta(req, String(req.body?.action || req.body?.id || ''), req.body?.payload || {});
+    if (motivo) return res.status(403).json({ ok: false, error: motivo, code: 'SEM_PERMISSAO' });
     const out = applyConsultAction(req.body || {});
     if (!out.ok) return res.status(400).json(out);
     res.json(out);
@@ -928,6 +1159,10 @@ app.post('/api/contacts', (req, res) => {
     db.prepare(
       'INSERT INTO contacts (id, name, phone, stage, niche, deal_value, dossier_json, last_message_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, name.trim(), cleanPhone, stage, niche, Number(deal_value) || 0, '{}', now, now);
+    // Quem não atende a fila e cadastra um contato fica dono dele (senão o contato some da tela dela).
+    if (req.authType === 'session' && req.authUser && !atendeFila(req)) {
+      db.prepare('UPDATE contacts SET vendedor_id = ?, vendedor_nome = ? WHERE id = ?').run(req.authUser.id, req.authUser.name, id);
+    }
     const created = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
     res.json({ ...created, dossier: {} });
   } catch (err) {
@@ -973,6 +1208,12 @@ app.get('/api/contacts/:id/messages', (req, res) => {
     ...m,
     meta: JSON.parse(m.meta_json || '{}'),
   }));
+  // ?notas=1: a tela da equipe pede as notas internas junto, na ordem do tempo.
+  // Sem o parâmetro (integrações, MCP), a resposta continua só com as mensagens.
+  if (req.query.notas === '1') {
+    const tudo = [...rows, ...notasComoMensagens(req.params.id)].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    return res.json(tudo);
+  }
   res.json(rows);
 });
 
@@ -1052,12 +1293,17 @@ app.post('/api/contacts/:id/send', async (req, res) => {
     return res.json({ ok: true, simulated: true, aiReply });
   }
 
-  const wa = await sendWhatsAppText(contact.phone, text, { typing: false }); // escrita pelo atendente: sai na hora
+  // Quem escreveu fica na mensagem. Número com "assinar" manda o nome do atendente em cima.
+  const autor = autorDaMensagem(req);
+  const numero = numeroDoTelefone(contact.phone);
+  const saida = numero?.assinar && autor.autorId ? `*${autor.autorNome}:*\n${text}` : text;
+  const wa = await sendWhatsAppText(contact.phone, saida, { typing: false }); // escrita pelo atendente: sai na hora
   const mid = uid('msg');
   db.prepare('INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    mid, contact.id, 'human', 'Você', text, JSON.stringify(wa), now
+    mid, contact.id, 'human', autor.autorNome || 'Você', text, JSON.stringify({ ...wa, ...autor }), now
   );
   db.prepare('UPDATE contacts SET last_message_at = ? WHERE id = ?').run(now, contact.id);
+  assumirSeLivre(contact.id, req);
   // O atendente assumiu: a IA e as regras param neste contato por um tempo (configurável).
   const aiPausedUntil = pauseAutomation(contact.id);
   res.json({ ok: true, messageId: mid, aiPausedUntil, ...wa });
@@ -1086,6 +1332,9 @@ app.post('/api/contacts/:id/audio-upload', async (req, res) => {
   const mime = m[1];
   const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'webm';
   const buf = Buffer.from(m[2], 'base64');
+  // Áudio de verdade: OggS, WebM/Matroska (1A 45 DF A3) ou MP4 (ftyp no byte 4).
+  const ehAudio = buf.length > 12 && (buf.toString('ascii', 0, 4) === 'OggS' || (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) || buf.toString('ascii', 4, 8) === 'ftyp');
+  if (!ehAudio) return res.status(400).json({ error: 'O arquivo não é um áudio gravado de verdade.' });
   const file = `${uid('mic')}.${ext}`;
   const full = path.join(AUDIO_DIR, file);
   fs.writeFileSync(full, buf);
@@ -1095,10 +1344,12 @@ app.post('/api/contacts/:id/audio-upload', async (req, res) => {
   const sender = mode === 'simulate_client' ? 'client' : 'human';
   const wa = sender === 'human' ? await sendWhatsAppAudio(contact.phone, full) : { sent: false };
   const mid = uid('msg');
-  const meta = { audioUrl, provider: 'microfone', voice: 'Sua voz', transcription: 'Áudio gravado no microfone', wa };
+  const autor = sender === 'human' ? autorDaMensagem(req) : {};
+  const meta = { audioUrl, provider: 'microfone', voice: 'Sua voz', transcription: 'Áudio gravado no microfone', wa, ...autor };
   db.prepare('INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    mid, contact.id, sender, sender === 'human' ? 'Sua voz (Microfone)' : contact.name, 'Áudio gravado no microfone', JSON.stringify(meta), now
+    mid, contact.id, sender, sender === 'human' ? `${autor.autorNome || 'Sua voz'} (microfone)` : contact.name, 'Áudio gravado no microfone', JSON.stringify(meta), now
   );
+  if (sender === 'human') assumirSeLivre(contact.id, req);
   db.prepare('UPDATE contacts SET last_message_at = ? WHERE id = ?').run(now, contact.id);
   res.json({ ok: true, messageId: mid, audioUrl, wa });
 });
@@ -1174,10 +1425,15 @@ app.post('/api/contacts/:id/image-upload', async (req, res) => {
   if (!dataUrl || typeof dataUrl !== 'string') return res.status(400).json({ error: 'Imagem inválida.' });
   const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
   if (!m) return res.status(400).json({ error: 'Envie PNG, JPG ou WEBP.' });
-  const ext = m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg';
   const buf = Buffer.from(m[2], 'base64');
+  // Confere pelo conteúdo (não pelo nome): SVG, HTML ou outra coisa com cara de imagem não entra.
+  const tipo = detectImageTypeFromMagic(buf);
+  if (!tipo) return res.status(400).json({ error: 'O arquivo não é uma imagem PNG, JPEG ou WebP de verdade.' });
+  const ext = tipo.ext;
   const file = `${uid('img')}.${ext}`;
-  const full = path.join(MEDIA_DIR, file);
+  const pastaMidia = pastaDeMidia(unidadeAtualId());
+  fs.mkdirSync(pastaMidia, { recursive: true });
+  const full = path.join(pastaMidia, file);
   fs.writeFileSync(full, buf);
 
   const imageUrl = `/api/media/${file}`;
@@ -1265,7 +1521,8 @@ app.post('/api/agents', (req, res) => {
   db.prepare('INSERT INTO agents (id, name, role, niche, system_prompt, tools_json, skills_json, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)').run(
     id, name.trim(), role, niche, system_prompt.trim(), JSON.stringify(tools), JSON.stringify(skills), now
   );
-  res.json({ id, name, role, niche, system_prompt, tools, skills, active: 1, created_at: now });
+  marcarCriador('agents', id, req);
+  res.json({ id, name, role, niche, system_prompt, tools, skills, active: 1, created_at: now, criado_por: req.authUser?.id || null, podeMexer: true, meu: Boolean(req.authUser) });
 });
 
 app.put('/api/agents/:id', createAgentUpdateHandler(db));
@@ -1278,9 +1535,12 @@ app.post('/api/agent-skills/preview-github', async (req, res) => {
 app.post('/api/agent-skills/import-github', async (req, res) => {
   try {
     const fetched = await fetchGitHubSkill(req.body?.url);
-    const skill = { ...fetched, importedAt: new Date().toISOString() };
+    const skill = { ...fetched, importedAt: new Date().toISOString(), criadoPor: req.authUser?.id || null, criadoPorNome: req.authUser?.name || '' };
     const stored = getSetting('agent_skills_imported', []);
     const current = Array.isArray(stored) ? stored : [];
+    // Reimportar a mesma skill de outra pessoa não troca a dela.
+    const ja = current.find((item) => item.id === skill.id);
+    if (ja && !podeMexerNoDele(req, ja.criadoPor)) return res.status(409).json({ error: `Essa skill já foi importada por ${ja.criadoPorNome || 'outra pessoa'}. Use a que já está aí.` });
     const next = [skill, ...current.filter((item) => item.id !== skill.id)];
     setSetting('agent_skills_imported', next);
     res.json({ ok: true, skill });
@@ -1584,6 +1844,7 @@ app.post('/api/proposals', (req, res) => {
   if (docType === 'proposta') {
     db.prepare("UPDATE contacts SET stage = 'proposta', deal_value = ? WHERE id = ? AND stage NOT IN ('fechado','perdido')").run(amount, contact.id);
   }
+  aoCriarProposta(id, autorDaRequisicao(req));
   res.status(201).json({ ok: true, proposal: db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) });
 });
 
@@ -1600,6 +1861,19 @@ app.patch('/api/proposals/:id', (req, res) => {
   if (!['draft','sent','accepted','rejected'].includes(status) || (body.status !== undefined && status === 'sent')) return res.status(400).json({ ok: false, error: 'Estado inválido. O envio só pode ser registrado pelo WhatsApp.' });
   if (body.status !== undefined && status !== current.status && !(current.status === 'sent' && ['accepted','rejected'].includes(status)) && !(current.status === 'rejected' && status === 'draft')) return res.status(400).json({ ok: false, error: 'Transição de estado inválida.' });
   if (current.status !== 'draft' && (body.title !== undefined || body.content_md !== undefined || body.amount !== undefined)) return res.status(400).json({ ok: false, error: 'Só rascunhos podem ser editados.' });
+  // Aceitar e recusar passam pelo mesmo caminho das rotas da V2: aceite gera o contrato; recusa fica na linha do tempo.
+  if (body.status !== undefined && status !== current.status && (status === 'accepted' || status === 'rejected')) {
+    try {
+      const autor = autorDaRequisicao(req);
+      if (status === 'accepted') aceitarProposta(current.id, { canal: 'manual' }, autor);
+      else recusarProposta(current.id, { motivo: body.motivo || '' }, autor);
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ ok: false, error: err.statusCode ? err.message : 'Erro ao mudar o estado.' });
+    }
+    if (body.title === undefined && body.content_md === undefined && body.amount === undefined && body.doc_type === undefined) {
+      return res.json({ ok: true, proposal: db.prepare('SELECT * FROM proposals WHERE id = ?').get(current.id) });
+    }
+  }
   db.prepare('UPDATE proposals SET doc_type = ?, title = ?, amount = ?, content_md = ?, status = ? WHERE id = ?').run(docType, title, amount, content, status, current.id);
   res.json({ ok: true, proposal: db.prepare('SELECT * FROM proposals WHERE id = ?').get(current.id) });
 });
@@ -1614,6 +1888,7 @@ app.post('/api/proposals/:id/send', async (req, res) => {
   if (!wa.sentViaWhatsApp) return res.status(409).json({ ok: false, error: wa.reason || 'WhatsApp não conectado.', ...wa });
   const now = new Date().toISOString();
   db.prepare("UPDATE proposals SET status = 'sent' WHERE id = ?").run(prop.id);
+  aoEnviarProposta(prop.id, autorDaRequisicao(req));
   db.prepare('INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     uid('msg'), contact.id, 'ai', 'Marcos · Oferta & Proposta', prop.content_md, JSON.stringify({ proposalId: prop.id, ...wa }), now
   );
@@ -1627,6 +1902,7 @@ app.post('/api/proposals/:id/duplicate', (req, res) => {
   const title = `${current.title} (cópia)`.slice(0, 200);
   db.prepare('INSERT INTO proposals (id, contact_id, product_id, title, amount, content_md, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(id, current.contact_id, current.product_id || null, title, current.amount, current.content_md, 'draft', new Date().toISOString());
+  copiarDetalhes(current.id, id);
   res.status(201).json({ ok: true, proposal: db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) });
 });
 
@@ -1649,25 +1925,45 @@ app.post('/api/packs/nutri', (req, res) => res.json(runNutriAssessment(req.body 
 
 // --- Static frontend ---
 // Unknown API routes must never fall through to the SPA's HTML document.
-app.use('/api', (_req, res) => res.status(404).json({ error: 'Rota de API não encontrada. Reinicie o servidor do ZapFlow e atualize a página.' }));
-app.use('/api', (error, _req, res, _next) => {
+// O roteador diferencia maiúscula: /API/... também tem de dar 404 em JSON, não a página.
+const ehApi = (req) => /^\/api(\/|$)/i.test(req.path);
+app.use((req, res, next) => (ehApi(req) ? res.status(404).json({ error: 'Rota de API não encontrada. Reinicie o servidor do ZapFlow e atualize a página.' }) : next()));
+app.use((error, req, res, next) => {
+  if (!ehApi(req)) return next(error);
   console.error('[ZapFlow API]', error.message);
   res.status(error.status || 500).json({ error: error.status === 400 ? 'Dados inválidos na solicitação.' : 'Não foi possível salvar. Consulte o terminal do servidor.' });
 });
 if (fs.existsSync(DIST_DIR)) {
-  app.use(express.static(DIST_DIR));
+  app.use(manterUnidade(express.static(DIST_DIR)));
   app.get('/{*splat}', (_req, res) => {
     res.sendFile(path.join(DIST_DIR, 'index.html'));
   });
 }
+// Último tratador do app inteiro: erro fora da API (URL malformada, página) nunca devolve a
+// pilha do Express com o caminho da instalação, mesmo sem NODE_ENV=production.
+app.use((error, _req, res, _next) => {
+  const status = Number(error?.status || error?.statusCode) || 500;
+  if (status >= 500) console.error('[ZapFlow]', error?.message || error);
+  if (res.headersSent) return res.end();
+  res.status(status >= 400 && status < 600 ? status : 500).type('text/plain').send(status < 500 ? 'Requisição inválida.' : 'Erro no servidor.');
+});
 
 const HOST = process.env.HOST || '0.0.0.0';
+fecharBoot();
 app.listen(PORT, HOST, () => {
   console.log(`[ZapFlow OS] rodando em http://127.0.0.1:${PORT} (bind ${HOST})`);
   console.log(`[ZapFlow OS] MCP server em http://127.0.0.1:${PORT}/mcp`);
   // Depois de reiniciar (deploy, queda de energia), o WhatsApp por QR volta sozinho.
-  if (process.env.NODE_ENV !== 'test' && getActiveWhatsAppProvider() === 'baileys') {
-    resumeSavedSession().catch((err) => console.error('[baileys] não reconectou a sessão salva:', err?.message || err));
+  // O número por QR é da unidade principal: a reconexão roda dentro dela.
+  // Cada número por QR de cada unidade volta no próprio processo.
+  if (process.env.NODE_ENV !== 'test') {
+    for (const unidadeId of idsDasUnidadesAtivas()) {
+      try {
+        retomarNumerosDaUnidade(unidadeId);
+      } catch (err) {
+        console.error('[whatsapp] não reconectou os números da unidade', unidadeId, err?.message || err);
+      }
+    }
   }
 });
 
@@ -1683,5 +1979,6 @@ if (process.env.TRACKING_PUBLIC_PORT) {
   });
   collector.use(express.json({ limit: '16kb',verify:captureTrackingBody }));
   collector.use((req, res) => req.body?.is_test ? res.sendStatus(403) : app(req, res));
+  collector.use((error, _req, res, _next) => res.status(Number(error?.status) === 400 ? 400 : 500).type('text/plain').send('Requisição inválida.'));
   collector.listen(Number(process.env.TRACKING_PUBLIC_PORT), process.env.TRACKING_PUBLIC_HOST || '127.0.0.1');
 }

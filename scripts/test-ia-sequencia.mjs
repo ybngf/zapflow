@@ -11,6 +11,8 @@ if (process.env.NODE_ENV !== 'test' || process.env.ZAPFLOW_TEST_MEMORY !== '1') 
 
 const { db } = await import('../server/db.mjs');
 const { handleInboundMessage, saveAutoReplyConfig, pauseAutomation } = await import('../server/inbound.mjs');
+const { ligarIaSimulada } = await import('./lib/ia-simulada.mjs');
+const ia = ligarIaSimulada();
 
 // Sem regras (boas-vindas desligada), só a IA, esperando 1 s de silêncio.
 saveAutoReplyConfig({ enabled: true, aiFallback: true, aiDebounceSec: 1, welcome: { enabled: false }, away: { enabled: false }, keywords: [] });
@@ -34,7 +36,7 @@ await wait(1500);
 const ana = contato('5566900000301');
 assert.equal(enviados.length, 1, 'uma resposta só para a sequência');
 assert.equal(respostasIa(ana.id).length, 1);
-assert.match(enviados[0], /^Perfeito/, 'a resposta de preço considerou o "quanto custa?" do meio da sequência');
+assert.match(ia.chamadas.at(-1).messages.at(-1).content, /quanto custa\?/, 'a IA recebeu o "quanto custa?" do meio da sequência');
 
 // 2) Atendente assume durante a espera: a IA não responde por cima.
 const enviados2 = [];

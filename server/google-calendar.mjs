@@ -10,8 +10,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, aoAbrirUnidade, naUnidade, unidadeAtualId } from './db.mjs';
 import { getWhatsAppStatus, sendWhatsAppText } from './baileys.mjs';
+import { getSessionUser } from './auth-security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
@@ -60,7 +61,7 @@ function encryptSecret(plain) {
   if (!plain) return '';
   const key = getMasterKey();
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
@@ -76,7 +77,9 @@ function decryptSecret(value) {
     const iv = Buffer.from(parts[2], 'base64');
     const tag = Buffer.from(parts[3], 'base64');
     const enc = Buffer.from(parts[4], 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    // Tag de 16 bytes fixa: sem isso dá para forjar o texto com uma tag curta.
+    if (iv.length !== 12 || tag.length !== 16) return '';
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
   } catch {
@@ -129,7 +132,7 @@ export function initAgendaSchema() {
   `);
 }
 
-initAgendaSchema();
+aoAbrirUnidade(initAgendaSchema);
 
 function loadRawConfig() {
   const saved = getSetting('google_calendar_config', {}) || {};
@@ -229,7 +232,7 @@ async function googleFetch(url, options = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-export function buildGoogleOAuthUrl(origin = '') {
+export function buildGoogleOAuthUrl(origin = '', userId = null) {
   const cfg = loadRawConfig();
   if (!cfg.clientId || !cfg.clientSecret) {
     const err = new Error('Configure primeiro o OAuth Client ID e Client Secret do Google Cloud em Conexões → Agenda & Meet.');
@@ -239,7 +242,8 @@ export function buildGoogleOAuthUrl(origin = '') {
   const redirectUri =
     cfg.redirectUri || `${(origin || 'http://127.0.0.1:4180').replace(/\/$/, '')}/api/integrations/google-calendar/callback`;
   const state = crypto.randomBytes(16).toString('hex');
-  pendingStates.set(state, { createdAt: Date.now(), redirectUri });
+  // O state é de quem pediu: a volta do Google só conecta na sessão da mesma pessoa.
+  pendingStates.set(state, { createdAt: Date.now(), redirectUri, unidadeId: unidadeAtualId(), userId });
   // Limpa states antigos (> 20min)
   const cutoff = Date.now() - 20 * 60 * 1000;
   for (const [k, v] of pendingStates.entries()) {
@@ -263,7 +267,13 @@ export function buildGoogleOAuthUrl(origin = '') {
   };
 }
 
-export async function completeGoogleOAuthCallback({ code, state, origin = '' }) {
+export async function completeGoogleOAuthCallback({ code, state, origin = '', userId = undefined }) {
+  // A volta do Google chega sem saber a unidade: o state guarda de qual unidade
+  // a conexão foi pedida, e o token é salvo lá.
+  const pedido = state ? pendingStates.get(state) : null;
+  if (pedido?.unidadeId && pedido.unidadeId !== unidadeAtualId()) {
+    return naUnidade(pedido.unidadeId, () => completeGoogleOAuthCallback({ code, state, origin, userId }));
+  }
   const cfg = loadRawConfig();
   if (!code) throw new Error('Código de autorização OAuth ausente.');
   const st = state ? pendingStates.get(state) : null;
@@ -272,6 +282,9 @@ export async function completeGoogleOAuthCallback({ code, state, origin = '' }) 
     throw new Error('Estado OAuth inválido ou expirado. Tente conectar novamente.');
   }
   if (state) pendingStates.delete(state);
+  if (st?.userId && userId !== undefined && st.userId !== userId) {
+    throw new Error('Esta conexão foi pedida por outra pessoa. Entre com a sua conta e conecte de novo.');
+  }
 
   const redirectUri =
     st?.redirectUri ||
@@ -1444,7 +1457,7 @@ export function registerGoogleCalendarRoutes(app) {
   app.get('/api/integrations/google-calendar/auth-url', (req, res) => {
     try {
       const origin = `${req.protocol}://${req.get('host')}`;
-      const out = buildGoogleOAuthUrl(origin);
+      const out = buildGoogleOAuthUrl(origin, req.authType === 'session' ? req.authUser?.id || null : null);
       res.json({ ok: true, ...out });
     } catch (err) {
       res.status(err.statusCode || 400).json({ ok: false, error: err.message });
@@ -1461,6 +1474,7 @@ export function registerGoogleCalendarRoutes(app) {
         code: String(req.query?.code || ''),
         state: String(req.query?.state || ''),
         origin,
+        userId: getSessionUser(req)?.id || null,
       });
       return res.redirect('/?tab=connections&group=agenda&gcal=connected');
     } catch (err) {

@@ -458,7 +458,7 @@ export function buildClient360PrintHtml(payload: Client360Payload, themeId: A4Th
 <body>
   <div class="print-toolbar">
     <span><strong>${escapeHtml(sysName)}</strong> · Dossiê 360° & Mapa Mental — ${escapeHtml(cleanClientText(c.name))} (Tema: ${escapeHtml(theme.name)})</span>
-    <button type="button" onclick="window.print()">Imprimir / Salvar PDF A4</button>
+    <button type="button" data-imprimir>Imprimir / Salvar PDF A4</button>
   </div>
 
   <main class="guia-themed-sheet">
@@ -572,7 +572,6 @@ export function buildClient360PrintHtml(payload: Client360Payload, themeId: A4Th
       <span>Cliente: ${escapeHtml(cleanClientText(c.name))} · Emitido em ${escapeHtml(nowStr)}</span>
     </div>
   </main>
-  <script>window.addEventListener('load', () => { setTimeout(() => window.print(), 260); });</script>
 </body>
 </html>`;
 }

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, comUnidade, inicioDoDiaLocal } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
@@ -31,16 +31,16 @@ function getMasterKey() {
   return key;
 }
 
-function encryptSecret(plain) {
+export function encryptSecret(plain) {
   const key = getMasterKey();
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
 }
 
-function decryptSecret(value) {
+export function decryptSecret(value) {
   if (!value || typeof value !== 'string') return '';
   if (!value.startsWith('enc:v1:')) return value;
   const parts = value.split(':');
@@ -50,7 +50,9 @@ function decryptSecret(value) {
     const iv = Buffer.from(parts[2], 'base64');
     const tag = Buffer.from(parts[3], 'base64');
     const enc = Buffer.from(parts[4], 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    // Tag de 16 bytes fixa: sem isso dá para forjar o texto com uma tag curta.
+    if (iv.length !== 12 || tag.length !== 16) return '';
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
   } catch {
@@ -75,10 +77,10 @@ export const CONNECTION_GROUPS = [
       {
         id: 'meta',
         nome: 'API Oficial da Meta (Cloud API)',
-        resumo: 'Conexão oficial do WhatsApp Business (Meta). Recomendado para CRM em produção — sem risco de banimento.',
+        resumo: 'Conexão oficial do WhatsApp Business (Meta), com templates e webhook assinado.',
         oficial: true,
         recomendado: true,
-        badge: 'Oficial Meta · Sem risco de ban',
+        badge: 'Oficial Meta',
         ondePegar: { texto: 'Meta for Developers → WhatsApp → Configuração da API', link: 'https://developers.facebook.com/apps' },
         campos: [
           { id: 'phoneNumberId', rotulo: 'Phone Number ID', exemplo: '123456789012345' },
@@ -92,20 +94,14 @@ export const CONNECTION_GROUPS = [
       {
         id: 'baileys',
         nome: 'Baileys (QR Code local)',
-        resumo: 'Conexão não oficial por QR code direto no servidor local. Risco de banimento/bloqueio do número pela Meta — use apenas em testes ou número secundário.',
+        resumo: 'Conecta lendo o QR code com o celular, direto no servidor do ZapFlow. Sem mensalidade.',
         nativo: true,
-        naoOficial: true,
-        riscoBan: true,
-        badge: 'Não oficial · Risco de ban',
         campos: [],
       },
       {
         id: 'evolution',
         nome: 'Evolution API',
-        resumo: 'Gateway não oficial (self-hosted ou contratado) baseado em WhatsApp Web. Risco de banimento do número.',
-        naoOficial: true,
-        riscoBan: true,
-        badge: 'Não oficial · Risco de ban',
+        resumo: 'Gateway self-hosted ou contratado, baseado no WhatsApp Web.',
         ondePegar: { texto: 'Documentação da Evolution API', link: 'https://doc.evolution-api.com' },
         campos: [
           { id: 'url', rotulo: 'URL da Evolution', tipo: 'url', exemplo: 'https://evolution.seudominio.com' },
@@ -116,10 +112,7 @@ export const CONNECTION_GROUPS = [
       {
         id: 'zapi',
         nome: 'Z-API',
-        resumo: 'Gateway não oficial por QR code em nuvem brasileira. Risco de banimento do número pela Meta.',
-        naoOficial: true,
-        riscoBan: true,
-        badge: 'Não oficial · Risco de ban',
+        resumo: 'Gateway por QR code em nuvem brasileira.',
         ondePegar: { texto: 'Painel da Z-API → Instâncias', link: 'https://app.z-api.io' },
         campos: [
           { id: 'instancia', rotulo: 'ID da instância' },
@@ -130,10 +123,7 @@ export const CONNECTION_GROUPS = [
       {
         id: 'uazapi',
         nome: 'UAZAPI',
-        resumo: 'API não oficial de WhatsApp por instância. Sujeita a bloqueio/banimento pela Meta.',
-        naoOficial: true,
-        riscoBan: true,
-        badge: 'Não oficial · Risco de ban',
+        resumo: 'API de WhatsApp por instância.',
         ondePegar: { texto: 'Documentação UAZAPI', link: 'https://uazapi.dev' },
         campos: [
           { id: 'url', rotulo: 'URL base da UAZAPI', tipo: 'url', exemplo: 'https://free.uazapi.com' },
@@ -157,10 +147,7 @@ export const CONNECTION_GROUPS = [
       {
         id: 'waha',
         nome: 'WAHA / WPPConnect',
-        resumo: 'Servidor não oficial HTTP (Docker/self-hosted) conectado via WhatsApp Web. Risco de banimento.',
-        naoOficial: true,
-        riscoBan: true,
-        badge: 'Não oficial · Risco de ban',
+        resumo: 'Servidor HTTP (Docker/self-hosted) conectado via WhatsApp Web.',
         ondePegar: { texto: 'Documentação WAHA', link: 'https://waha.devlike.pro' },
         campos: [
           { id: 'url', rotulo: 'URL do servidor WAHA', tipo: 'url', exemplo: 'http://127.0.0.1:3000' },
@@ -573,10 +560,10 @@ const DEFAULT_SYSTEM_CONFIG = {
   ],
 };
 
-const AVATARS_DIR = path.join(DATA_DIR, 'uploads', 'avatars');
-const MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB
+export const AVATARS_DIR = path.join(DATA_DIR, 'uploads', 'avatars');
+export const MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB
 
-function detectImageTypeFromMagic(buf) {
+export function detectImageTypeFromMagic(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
@@ -800,7 +787,7 @@ function buildConnectionsSummary(deps, req) {
     if (g.id === 'mcp') {
       ativo = 'mcp_local';
       provedores.mcp_local = {
-        endpoint: { preenchido: true, mostra: `${base}/mcp` },
+        endpoint: { preenchido: true, mostra: comUnidade(`${base}/mcp`) },
       };
     }
 
@@ -826,8 +813,9 @@ function syncToNativeConfig(groupId, providerId, plainValues) {
       ...prev,
       provider: providerId,
       model: plainValues.modelo || prev.model || 'gpt-5-mini',
-      apiKey: plainValues.chave !== undefined ? plainValues.chave : prev.apiKey,
-      baseUrl: plainValues.url || prev.baseUrl || '',
+      // Chave e endereço andam juntos: endereço novo sem chave nova não herda a chave antiga.
+      apiKey: plainValues.chave !== undefined ? plainValues.chave : (plainValues.url || '') === (prev.baseUrl || '') ? prev.apiKey : '',
+      baseUrl: plainValues.chave !== undefined ? plainValues.url || '' : plainValues.url || prev.baseUrl || '',
     });
   } else if (groupId === 'checkout' && providerId === 'pix_manual') {
     const prev = getSetting('pix_config', { key: '', merchantName: 'ZAPFLOW', city: 'SAO PAULO' });
@@ -883,6 +871,8 @@ export function registerSystemRoutes(app, deps) {
     const existing = store.providers[groupId][providerId] || {};
     const nextStored = { ...existing };
     const plainValues = {};
+    // O segredo foi dado para um endereço: trocou o endereço, informe o segredo de novo.
+    const enderecoMudou = p.campos.some((c) => c.tipo === 'url' && !c.secreto && fields[c.id] !== undefined && fields[c.id] !== null && String(fields[c.id]).trim() !== '' && String(fields[c.id]).trim() !== String(existing[c.id] || ''));
 
     for (const c of p.campos) {
       const incoming = fields[c.id];
@@ -893,7 +883,9 @@ export function registerSystemRoutes(app, deps) {
         continue;
       }
       if (incoming === undefined || incoming === null || String(incoming).trim() === '') {
-        if (c.secreto && existing[c.id]) {
+        if (c.secreto && existing[c.id] && enderecoMudou) {
+          delete nextStored[c.id];
+        } else if (c.secreto && existing[c.id]) {
           plainValues[c.id] = decryptSecret(existing[c.id]);
         } else if (!c.secreto && existing[c.id]) {
           plainValues[c.id] = String(existing[c.id]);
@@ -907,7 +899,8 @@ export function registerSystemRoutes(app, deps) {
 
     const missing = p.campos.filter((c) => !c.opcional && c.tipo !== 'booleano' && !plainValues[c.id]);
     if (missing.length > 0 && p.campos.length > 0) {
-      return res.status(400).json({ ok: false, error: `Preencha: ${missing.map((m) => m.rotulo).join(', ')}.` });
+      const aviso = enderecoMudou && missing.some((m) => m.secreto) ? ' Você trocou o endereço: a chave salva não vai para o endereço novo.' : '';
+      return res.status(400).json({ ok: false, error: `Preencha: ${missing.map((m) => m.rotulo).join(', ')}.${aviso}` });
     }
 
     store.providers[groupId][providerId] = nextStored;
@@ -1174,9 +1167,9 @@ export function registerSystemRoutes(app, deps) {
 
   // --- Travas Operacionais (Garimpo /travas) ---
   app.get('/api/system/guardrails', (_req, res) => {
-    const today = new Date().toISOString().slice(0, 10);
-    const sentToday = db.prepare("SELECT COUNT(*) as c FROM messages WHERE sender IN ('ai','human') AND created_at LIKE ?").get(`${today}%`)?.c || 0;
-    const aiToday = db.prepare("SELECT COUNT(*) as c FROM messages WHERE sender = 'ai' AND created_at LIKE ?").get(`${today}%`)?.c || 0;
+    const desde = inicioDoDiaLocal();
+    const sentToday = db.prepare("SELECT COUNT(*) as c FROM messages WHERE sender IN ('ai','human') AND created_at >= ?").get(desde)?.c || 0;
+    const aiToday = db.prepare("SELECT COUNT(*) as c FROM messages WHERE sender = 'ai' AND created_at >= ?").get(desde)?.c || 0;
     res.json({
       ok: true,
       guardrails: readGuardrails(),

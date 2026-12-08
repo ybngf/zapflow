@@ -2,13 +2,15 @@
  * ZapFlow Rastreamento 3.0 — Rotas HTTP (Admin + Superfície Pública Isolada /t/*)
  */
 import crypto from 'node:crypto';
-import { db, uid } from './db.mjs';
+import { getSessionUser } from './auth-security.mjs';
+import { db, uid, comUnidade } from './db.mjs';
 import {
   ATTRIBUTION_MODELS,
   buildCampaignFinancialMetrics,
   buildCohortAnalysis,
   buildConversionDiscrepancies,
   buildDynamicJourneys,
+  resumoDasOrigens,
   buildInvestigableFunnel,
   computeAttribution, dailyCampaignSeries, campaignChanges,
   detectRevenueLeakage,
@@ -23,7 +25,7 @@ import {
   simulateBudgetReallocation,
   universalSdkSource,
 } from './tracking-v3.mjs';
-import { commitReportImport, previewReportImport, revertReportImport } from './tracking-importer.mjs';
+import { commitReportImport, previewReportImport, revertReportImport, textoDoPdf } from './tracking-importer.mjs';
 import { listAdapterStatuses, runProviderTest, triggerProviderSync, transmitConversion } from './tracking-adapters.mjs';
 
 // Rate limit simples em memória para a superfície pública /t/collect
@@ -56,6 +58,7 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
     res.type('application/javascript').send(
       universalSdkSource({
         publicBaseUrl: base,
+        collectPath: comUnidade('/t/collect'),
         siteKey: site?.public_key || key || 'zf_public',
         consentMode: site ? Boolean(site.consent_mode) : true,
       })
@@ -70,7 +73,9 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
     const b = req.body || {};
     const siteKey = String(b.site_key || '').trim();
     const site = siteKey ? db.prepare('SELECT * FROM tracking_sites WHERE public_key = ? AND active = 1').get(siteKey) : null;
-    const sandbox = b.is_test === true && req.get('origin') === `${req.protocol}://${req.get('host')}`;
+    // Evento de teste (botão do painel): só de quem está logado. Origin e Host vêm de quem
+    // chama e não provam nada fora do navegador.
+    const sandbox = b.is_test === true && Boolean(getSessionUser(req));
     if (!site && !(sandbox && siteKey === 'zf_public')) {
       return res.status(403).json({ ok: false, error: 'Chave pública de site inválida ou inativa.' });
     }
@@ -129,6 +134,7 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
         name: b.identify.name,
         contactId,
         provenance: 'sdk_identify',
+        verificado: signed,
       });
       if (linked) contactId = linked.id;
     }
@@ -143,11 +149,11 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
       eventId,
       visitorId,
       sessionId,
-      String(b.click_id || ''),
+      String(b.click_id || '').slice(0, 160),
       campaignId,
-      String(b.external_campaign_id || ''),
-      String(b.ad_group_id || ''),
-      String(b.ad_id || ''),
+      String(b.external_campaign_id || '').slice(0, 160),
+      String(b.ad_group_id || '').slice(0, 160),
+      String(b.ad_id || '').slice(0, 160),
       contactId,
       eventName,
       isTest,
@@ -314,6 +320,7 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
     const discrepancies = buildConversionDiscrepancies({ model, windowDays });
     const health = getTrackingHealth();
     const journeys = buildDynamicJourneys({ limit: 40 });
+    const originSummary = resumoDasOrigens();
     const adapters = listAdapterStatuses();
     const imports = db.prepare('SELECT * FROM report_imports ORDER BY created_at DESC LIMIT 20').all();
     const reconciliations = db.prepare("SELECT * FROM reconciliation_queue WHERE status = 'open' ORDER BY created_at DESC LIMIT 30").all();
@@ -356,6 +363,7 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
       discrepancies,
       health,
       journeys,
+      originSummary,
       adapters,
       imports,
       reconciliations,
@@ -389,10 +397,18 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
   // ==========================================================================
   // 4. IMPORTADOR UNIVERSAL DE RELATÓRIOS (CSV / XLSX / PDF)
   // ==========================================================================
-  app.post('/api/tracking/v3/imports/preview', (req, res) => {
+  // PDF: o texto é lido antes, sem parar o servidor (era síncrono, até 30 s).
+  const textoSePdf = async (b) =>
+    String(b.filename || '').toLowerCase().endsWith('.pdf') && b.contentBase64 && String(b.contentBase64).length <= 14 * 1024 * 1024
+      ? await textoDoPdf(Buffer.from(String(b.contentBase64), 'base64'))
+      : '';
+
+  app.post('/api/tracking/v3/imports/preview', async (req, res) => {
     try {
       const b = req.body || {};
+      const pdfText = await textoSePdf(b);
       const out = previewReportImport({
+        pdfText,
         filename: b.filename || 'relatorio.csv',
         contentBase64: b.contentBase64 || '',
         rawText: b.rawText || '',
@@ -405,10 +421,12 @@ export function registerTrackingV3Routes(app, { getTrackingConfig } = {}) {
     }
   });
 
-  app.post('/api/tracking/v3/imports/commit', (req, res) => {
+  app.post('/api/tracking/v3/imports/commit', async (req, res) => {
     try {
       const b = req.body || {};
+      const pdfText = await textoSePdf(b);
       const out = commitReportImport({
+        pdfText,
         filename: b.filename || 'relatorio.csv',
         contentBase64: b.contentBase64 || '',
         rawText: b.rawText || '',

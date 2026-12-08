@@ -1,26 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   ArrowUpRight,
-  Ban,
   Bot,
-  Building2,
-  Check,
   Eye,
   EyeOff,
   Maximize2,
   Pause,
   Play,
-  Plus,
   RotateCcw,
-  ShieldAlert,
   Sparkles,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { AgentItem, AgentSkillItem, BootstrapData, CompanyProfile } from '../types';
+import { OperacaoFachada } from './OperacaoFachada';
+import { FichaEmpresa } from './FichaEmpresa';
 
 type RoomId = 'inbox' | 'kanban' | 'finance' | 'catalog' | 'skills' | 'gate';
 
@@ -31,7 +27,27 @@ interface OperationsRoomProps {
   onOpenAgent: (agentId: string) => void;
   onRefreshBootstrap: () => Promise<void>;
   showToast: (msg: string) => void;
+  /** Aba aberta (controlada pelo App, para o seletor de unidade abrir direto na Rede). */
+  subTab: OpsSubTab;
+  onSubTab: (t: OpsSubTab) => void;
+  /** Tela da Rede (empresas, unidades, pessoas, cargos e auditoria). Nula se o cargo não gerencia a rede. */
+  rede: React.ReactNode | null;
+  /** Mapa vivo dos clientes da unidade. Nulo se o cargo não vê Clientes. */
+  mapa?: React.ReactNode | null;
+  /** O cargo vê só a Rede (sem painel): planta e ficha somem. */
+  soRede?: boolean;
+  /** Sair da operação de volta para o mapa (a câmera sai de dentro do prédio). */
+  onVoltarAoMapa?: () => void;
 }
+
+export type OpsSubTab = 'planta' | 'ficha' | 'mapa' | 'empresas' | 'pessoas' | 'cargos' | 'auditoria';
+const TITULO_SECAO: Partial<Record<OpsSubTab, [string, string]>> = {
+  ficha: ['Ficha da empresa', 'O que seus agentes sabem sobre a empresa antes de falar com qualquer cliente.'],
+  empresas: ['Empresas e unidades', 'Cada unidade tem o próprio banco: clientes, conversas e financeiro de uma nunca aparecem na outra.'],
+  pessoas: ['Pessoas', 'Quem entra no sistema, em quais unidades e com qual cargo.'],
+  cargos: ['Cargos', 'O que cada cargo pode ver e fazer. Toda pessoa da equipe tem um.'],
+  auditoria: ['Auditoria', 'Tudo que a equipe fez, em ordem. Nada aqui pode ser alterado nem apagado.'],
+};
 
 interface RoomDef {
   id: RoomId;
@@ -255,9 +271,19 @@ export const OperationsRoom: React.FC<OperationsRoomProps> = ({
   onOpenAgent,
   onRefreshBootstrap,
   showToast,
+  subTab: subTabPedida,
+  onSubTab: setSubTab,
+  rede,
+  mapa = null,
+  soRede = false,
+  onVoltarAoMapa,
 }) => {
-  const [subTab, setSubTab] = useState<'planta' | 'ficha'>('planta');
+  const subTab: OpsSubTab = subTabPedida === 'mapa' && !mapa ? 'planta' : subTabPedida;
+  const naSala = subTab === 'mapa' || subTab === 'planta';
   const [liveMotion, setLiveMotion] = useState(true);
+  // A fachada encolhe quando o conteúdo rola, para dar espaço.
+  const [compacto, setCompacto] = useState(false);
+  useEffect(() => setCompacto(false), [subTab]);
   const [showLabels, setShowLabels] = useState(true);
   const [showBubbles, setShowBubbles] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -282,8 +308,6 @@ export const OperationsRoom: React.FC<OperationsRoomProps> = ({
     businessHours: data.companyProfile?.businessHours || '',
     updatedAt: data.companyProfile?.updatedAt || '',
   }));
-  const [blacklistDraft, setBlacklistDraft] = useState('');
-  const [jargonDraft, setJargonDraft] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
   useEffect(() => {
@@ -302,23 +326,6 @@ export const OperationsRoom: React.FC<OperationsRoomProps> = ({
       updatedAt: data.companyProfile.updatedAt || '',
     });
   }, [data.companyProfile]);
-
-  const addListTag = (field: 'blacklist' | 'forbiddenJargon', value: string, clear: () => void) => {
-    const clean = value.trim();
-    if (!clean) return;
-    setProfile((prev) => ({
-      ...prev,
-      [field]: prev[field].includes(clean) ? prev[field] : [...prev[field], clean],
-    }));
-    clear();
-  };
-
-  const removeListTag = (field: 'blacklist' | 'forbiddenJargon', item: string) => {
-    setProfile((prev) => ({
-      ...prev,
-      [field]: prev[field].filter((x) => x !== item),
-    }));
-  };
 
   const saveCompanyProfile = async () => {
     setSavingProfile(true);
@@ -742,252 +749,47 @@ export const OperationsRoom: React.FC<OperationsRoomProps> = ({
     return stages.map((st) => Math.min(3, Math.max(1, data.contacts.filter((c) => c.stage === st).length)));
   }, [data.contacts]);
 
+  if (!naSala) {
+    const [titulo, sobre] = TITULO_SECAO[subTab] || ['Sua Operação', ''];
+    return (
+      <div className="pg" key={subTab}>
+        <header className="pg-topo">
+          <div>
+            <h1>{titulo}</h1>
+            {sobre && <p>{sobre}</p>}
+          </div>
+        </header>
+        {subTab === 'ficha' ? (
+          soRede ? null : <FichaEmpresa perfil={profile} setPerfil={setProfile} original={data.companyProfile} salvando={savingProfile} onSalvar={saveCompanyProfile} />
+        ) : (
+          rede
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="ops-room-shell">
-      {/* Top editorial header + sub-tabs */}
-      <header className="ops-room-topbar">
-        <div className="ops-room-brand">
-          <span className="ops-room-acronym">
-            {displayCompany ? `${displayCompany.toUpperCase()} · HQ 1F` : 'Z A P F L O W   H Q  ·  1 F'}
-          </span>
-          <span className="ops-room-sub">
-            {profile.segment
-              ? `${profile.segment.toUpperCase()} · 6 SALAS CONECTADAS`
-              : '6 SALAS CONECTADAS · OPERAÇÃO ESPACIAL AO VIVO'}
-          </span>
-        </div>
-
-        <div className="segmentado ops-subtabs" role="tablist" aria-label="Visões de Sua Operação">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'planta'}
-            className={subTab === 'planta' ? 'active' : ''}
-            onClick={() => setSubTab('planta')}
-          >
-            Planta ao vivo
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'ficha'}
-            className={subTab === 'ficha' ? 'active' : ''}
-            onClick={() => setSubTab('ficha')}
-          >
-            <Building2 size={13} /> Ficha da Empresa
-          </button>
-        </div>
-
-        <div className="ops-room-pillars">
-          <div className="ops-pillar-pill">
-            <span className={`ops-live-dot ${liveMotion ? 'is-live' : ''}`} />
-            <strong>{metrics.activeAgentsCount}</strong>/{data.agents.length} agentes
-          </div>
-          {totalAlerts > 0 && (
-            <div className="ops-pillar-pill ops-pillar-alert">
-              <AlertTriangle size={12} />
-              <strong>{totalAlerts}</strong> em atenção
-            </div>
-          )}
-        </div>
-      </header>
-
-      {subTab === 'ficha' ? (
-        <div className="ops-company-wrap">
-          <div className="ops-company-grid">
-            <section className="ops-company-card">
-              <div className="ops-company-head">
-                <Building2 size={18} />
-                <div>
-                  <h3>Identidade da Empresa</h3>
-                  <p>O nome aparece na fachada da sua operação, na barra lateral e guia todos os agentes no WhatsApp.</p>
-                </div>
-              </div>
-
-              <div className="ops-company-row">
-                <label className="ops-field">
-                  <span>Nome da empresa</span>
-                  <input
-                    className="input"
-                    placeholder="Ex.: Studio Aurora, Clínica Prime, Barbearia Central…"
-                    value={profile.companyName}
-                    onChange={(e) => setProfile((p) => ({ ...p, companyName: e.target.value }))}
-                  />
-                </label>
-                <label className="ops-field">
-                  <span>Segmento / Nicho</span>
-                  <input
-                    className="input"
-                    placeholder="Ex.: Odontologia, E-commerce, Advocacia, SaaS…"
-                    value={profile.segment}
-                    onChange={(e) => setProfile((p) => ({ ...p, segment: e.target.value }))}
-                  />
-                </label>
-              </div>
-
-              <label className="ops-field">
-                <span>O que a empresa faz</span>
-                <textarea
-                  className="textarea"
-                  rows={3}
-                  placeholder="Explique em poucas linhas o que sua empresa vende, entrega ou presta de serviço…"
-                  value={profile.whatWeDo}
-                  onChange={(e) => setProfile((p) => ({ ...p, whatWeDo: e.target.value }))}
-                />
-              </label>
-
-              <label className="ops-field">
-                <span>Para quem resolve (público-alvo / ICP)</span>
-                <textarea
-                  className="textarea"
-                  rows={2}
-                  placeholder="Quem é seu cliente ideal e qual dor real você resolve para ele…"
-                  value={profile.whoWeServe}
-                  onChange={(e) => setProfile((p) => ({ ...p, whoWeServe: e.target.value }))}
-                />
-              </label>
-
-              <div className="ops-company-row">
-                <label className="ops-field">
-                  <span>Tom de voz</span>
-                  <input
-                    className="input"
-                    placeholder="Ex.: Consultivo, direto, sem formalidade exagerada"
-                    value={profile.toneOfVoice}
-                    onChange={(e) => setProfile((p) => ({ ...p, toneOfVoice: e.target.value }))}
-                  />
-                </label>
-                <label className="ops-field">
-                  <span>Horário comercial</span>
-                  <input
-                    className="input"
-                    placeholder="Ex.: Seg a Sex, 9h às 18h · Sáb 9h às 13h"
-                    value={profile.businessHours}
-                    onChange={(e) => setProfile((p) => ({ ...p, businessHours: e.target.value }))}
-                  />
-                </label>
-              </div>
-
-              <label className="ops-field">
-                <span>Diferenciais & garantias reais</span>
-                <textarea
-                  className="textarea"
-                  rows={2}
-                  placeholder="O que diferencia sua empresa sem promessas exageradas…"
-                  value={profile.differentials}
-                  onChange={(e) => setProfile((p) => ({ ...p, differentials: e.target.value }))}
-                />
-              </label>
-            </section>
-
-            <section className="ops-company-card">
-              <div className="ops-company-head">
-                <ShieldAlert size={18} />
-                <div>
-                  <h3>Lista Negra, Jargões & Regras</h3>
-                  <p>Tudo que os agentes são proibidos de falar, abordar ou prometer durante o atendimento.</p>
-                </div>
-              </div>
-
-              <div className="ops-field">
-                <span>Lista negra (temas, concorrentes, práticas ou contatos bloqueados)</span>
-                <div className="ops-tag-input-row">
-                  <input
-                    className="input"
-                    placeholder="Digite um item e pressione Enter (ex.: política, desconto sem aprovação…)"
-                    value={blacklistDraft}
-                    onChange={(e) => setBlacklistDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        addListTag('blacklist', blacklistDraft, () => setBlacklistDraft(''));
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => addListTag('blacklist', blacklistDraft, () => setBlacklistDraft(''))}
-                  >
-                    <Plus size={14} /> Adicionar
-                  </button>
-                </div>
-                <div className="ops-tag-list">
-                  {profile.blacklist.length === 0 && <small className="ops-inspector-muted">Nenhum item na lista negra.</small>}
-                  {profile.blacklist.map((item) => (
-                    <span key={item} className="ops-rule-chip is-danger">
-                      <Ban size={11} /> {item}
-                      <button type="button" aria-label={`Remover ${item}`} onClick={() => removeListTag('blacklist', item)}>
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div className="ops-field">
-                <span>Jargões e palavras que a empresa NÃO gosta de usar</span>
-                <div className="ops-tag-input-row">
-                  <input
-                    className="input"
-                    placeholder="Ex.: oi sumiu, promoção imperdível, querido, top demais…"
-                    value={jargonDraft}
-                    onChange={(e) => setJargonDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        addListTag('forbiddenJargon', jargonDraft, () => setJargonDraft(''));
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => addListTag('forbiddenJargon', jargonDraft, () => setJargonDraft(''))}
-                  >
-                    <Plus size={14} /> Adicionar
-                  </button>
-                </div>
-                <div className="ops-tag-list">
-                  {profile.forbiddenJargon.length === 0 && <small className="ops-inspector-muted">Nenhum jargão proibido cadastrado.</small>}
-                  {profile.forbiddenJargon.map((item) => (
-                    <span key={item} className="ops-rule-chip is-warn">
-                      {item}
-                      <button type="button" aria-label={`Remover ${item}`} onClick={() => removeListTag('forbiddenJargon', item)}>
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <label className="ops-field">
-                <span>Regras gerais de atendimento</span>
-                <textarea
-                  className="textarea"
-                  rows={4}
-                  placeholder="Ex.: Nunca prometer prazo sem consultar agenda; transferir reclamações para humano; confirmar endereço antes de gerar Pix…"
-                  value={profile.serviceRules}
-                  onChange={(e) => setProfile((p) => ({ ...p, serviceRules: e.target.value }))}
-                />
-              </label>
-
-              <div className="ops-company-actions">
-                <button
-                  type="button"
-                  className="btn btn-acao"
-                  disabled={savingProfile}
-                  onClick={saveCompanyProfile}
-                >
-                  <Check size={15} /> {savingProfile ? 'Salvando…' : 'Salvar Ficha da Empresa'}
-                </button>
-                <button type="button" className="btn" onClick={() => setSubTab('planta')}>
-                  Ver na planta ao vivo
-                </button>
-              </div>
-            </section>
-          </div>
-        </div>
+    <div className={`op-palco ${compacto ? 'is-compacto' : ''}`} data-theme="dark">
+      <OperacaoFachada
+        data={data}
+        aba={subTab}
+        temMapa={Boolean(mapa)}
+        agentesAtivos={metrics.activeAgentsCount}
+        alertas={totalAlerts}
+        onVoltarAoMapa={() => (onVoltarAoMapa ? onVoltarAoMapa() : setSubTab('mapa'))}
+        onIr={(t) => onNavigateTab(t)}
+      />
+      <div
+        className="op-conteudo"
+        key={subTab}
+        onScroll={(e) => {
+          const y = (e.target as HTMLElement).scrollTop;
+          if (e.target !== e.currentTarget) return;
+          setCompacto((c) => (c ? y > 8 : y > 56));
+        }}
+      >
+      {subTab === 'mapa' ? (
+        <div className="op-mapa">{mapa}</div>
       ) : (
       <>
 
@@ -1701,6 +1503,7 @@ export const OperationsRoom: React.FC<OperationsRoomProps> = ({
       </footer>
       </>
       )}
+      </div>
     </div>
   );
 };

@@ -1,4 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { MaisItens, useAosPoucos } from './ui/AosPoucos';
+import { CarteiraPainel } from './Carteira';
+import { ComissoesPainel } from './Comissoes';
 import {
   ArrowDownUp,
   CalendarClock,
@@ -25,7 +28,8 @@ import type { BootstrapData, Contact, OrderItem } from '../types';
 import { CHANNELS, ChannelId, ChannelMark, ChannelTag, brl, channelOf, cleanName, fmtPhone, initials, pct, relTime } from './origin';
 import { CustomerSheet360 } from './CustomerSheet360';
 
-type Status = 'lead' | 'cliente' | 'recorrente' | 'risco';
+// O status é o ciclo do cliente, calculado no servidor (carteira.mjs): o mesmo da carteira e da Gestão.
+type Status = 'lead' | 'ativo' | 'em_risco' | 'inativo' | 'perdido';
 type Filter = 'todos' | Status;
 type Sort = 'recentes' | 'ltv' | 'nome';
 
@@ -41,9 +45,10 @@ type Row = {
 
 const STATUS_META: Record<Status, { label: string; tone: string }> = {
   lead: { label: 'Lead', tone: 'neutro' },
-  cliente: { label: 'Cliente', tone: 'menta' },
-  recorrente: { label: 'Recorrente', tone: 'azul' },
-  risco: { label: 'Em risco', tone: 'coral' },
+  ativo: { label: 'Ativo', tone: 'menta' },
+  em_risco: { label: 'Em risco', tone: 'coral' },
+  inativo: { label: 'Inativo', tone: 'azul' },
+  perdido: { label: 'Perdido', tone: 'neutro' },
 };
 
 const STAGE_LABEL: Record<string, string> = { novo: 'Novo', qualificacao: 'Em análise', proposta: 'Proposta', reuniao: 'Reunião', fechado: 'Fechado' };
@@ -67,7 +72,6 @@ function buildRows(data: BootstrapData): Row[] {
     if (o.contact_id) (byId.get(o.contact_id) || byId.set(o.contact_id, []).get(o.contact_id)!).push(o);
     else (byName.get(o.customer_name.toLowerCase()) || byName.set(o.customer_name.toLowerCase(), []).get(o.customer_name.toLowerCase())!).push(o);
   }
-  const now = Date.now();
   return data.contacts.map((c) => {
     const orders = [...(byId.get(c.id) || []), ...(byName.get(c.name.toLowerCase()) || [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
     const fin = finByContact[c.id];
@@ -76,9 +80,9 @@ function buildRows(data: BootstrapData): Row[] {
     const revenue = fin ? fin.billedBrl : fromOrders;
     const bought = orders.length > 0 || (fin?.receivedBrl || 0) > 0;
     const lastActivity = [c.last_message_at, orders[0]?.created_at, c.created_at].filter(Boolean).sort().pop() as string;
-    let status: Status = 'lead';
-    if (bought) status = orders.length >= 2 ? 'recorrente' : 'cliente';
-    if (bought && now - new Date(lastActivity).getTime() > 30 * DAY) status = 'risco';
+    const ciclo = (c as Contact & { ciclo?: string }).ciclo;
+    // Sem ciclo ainda (base antiga, antes da 1ª rodada da carteira): quem comprou conta como ativo.
+    const status: Status = ciclo && ciclo in STATUS_META ? (ciclo as Status) : bought ? 'ativo' : 'lead';
     const purchases = orders.length;
     return {
       c,
@@ -99,6 +103,8 @@ export function CustomersModule({
   openChat,
   newOrderFor,
   openProposals,
+  abrirClienteId,
+  onAbriuCliente,
 }: {
   data: BootstrapData;
   reload: () => Promise<void> | void;
@@ -106,13 +112,20 @@ export function CustomersModule({
   openChat: (contactId: string) => void;
   newOrderFor: (name: string) => void;
   openProposals?: () => void;
+  abrirClienteId?: string | null;
+  onAbriuCliente?: () => void;
 }) {
-  const [sub, setSub] = useState<'carteira' | 'segmentos'>('carteira');
+  const [sub, setSub] = useState<'carteira' | 'continuidade' | 'comissoes' | 'segmentos'>('carteira');
   const [filter, setFilter] = useState<Filter>('todos');
   const [channelFilter, setChannelFilter] = useState<ChannelId | 'todos'>('todos');
   const [sort, setSort] = useState<Sort>('recentes');
   const [query, setQuery] = useState('');
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(abrirClienteId || null);
+  useEffect(() => {
+    if (!abrirClienteId) return;
+    setOpenId(abrirClienteId);
+    onAbriuCliente?.();
+  }, [abrirClienteId, onAbriuCliente]);
   const [creating, setCreating] = useState(false);
   const [segmentIds, setSegmentIds] = useState<{ label: string; ids: Set<string> } | null>(null);
 
@@ -131,7 +144,7 @@ export function CustomersModule({
       ltv: buyers.length ? revenue / buyers.length : 0,
       recurring,
       new30,
-      counts: { todos: rows.length, lead: count('lead'), cliente: count('cliente'), recorrente: count('recorrente'), risco: count('risco') } as Record<Filter, number>,
+      counts: { todos: rows.length, lead: count('lead'), ativo: count('ativo'), em_risco: count('em_risco'), inativo: count('inativo'), perdido: count('perdido') } as Record<Filter, number>,
     };
   }, [rows]);
 
@@ -155,6 +168,7 @@ export function CustomersModule({
     );
     return list;
   }, [rows, filter, channelFilter, query, sort, segmentIds]);
+  const pagina = useAosPoucos(visible, 60, [filter, channelFilter, query, sort, segmentIds]);
 
   const segments = useMemo(() => {
     const buyers = rows.filter((r) => r.revenue > 0).sort((a, b) => b.revenue - a.revenue);
@@ -163,7 +177,7 @@ export function CustomersModule({
       { id: 'vip', label: 'VIP', desc: 'Os 20% que mais compraram', Icon: Crown, tone: 'sol', list: buyers.slice(0, vipCut) },
       { id: 'rec', label: 'Recorrentes', desc: 'Dois pedidos ou mais', Icon: Repeat, tone: 'azul', list: rows.filter((r) => r.orders.length >= 2) },
       { id: 'novos', label: 'Novos', desc: 'Entraram nos últimos 30 dias', Icon: Sparkles, tone: 'menta', list: rows.filter((r) => Date.now() - new Date(r.c.created_at).getTime() <= 30 * DAY) },
-      { id: 'risco', label: 'Em risco', desc: 'Compraram e somem há 30+ dias', Icon: Hourglass, tone: 'coral', list: rows.filter((r) => r.status === 'risco') },
+      { id: 'risco', label: 'Em risco', desc: 'Parcela atrasada, nota baixa, processo atrasado ou recompra passada', Icon: Hourglass, tone: 'coral', list: rows.filter((r) => r.status === 'em_risco') },
       { id: 'sem', label: 'Ainda sem compra', desc: 'Leads com mais de 7 dias', Icon: Target, tone: 'lilas', list: rows.filter((r) => r.status === 'lead' && Date.now() - new Date(r.c.created_at).getTime() > 7 * DAY) },
       { id: 'pago', label: 'Vieram de anúncio', desc: 'Origem Google Ads ou Meta Ads', Icon: ShoppingBag, tone: 'neutro', list: rows.filter((r) => r.channel === 'google_ads' || r.channel === 'meta_ads') },
     ];
@@ -199,7 +213,13 @@ export function CustomersModule({
       <div className="trk-toolbar">
         <div className="segmentado" role="tablist" aria-label="Seções de clientes">
           <button type="button" className={sub === 'carteira' ? 'active' : ''} onClick={() => setSub('carteira')}>
-            Carteira ({rows.length})
+            Todos ({rows.length})
+          </button>
+          <button type="button" className={sub === 'continuidade' ? 'active' : ''} onClick={() => setSub('continuidade')}>
+            Carteira e pós-venda
+          </button>
+          <button type="button" className={sub === 'comissoes' ? 'active' : ''} onClick={() => setSub('comissoes')}>
+            Comissões
           </button>
           <button type="button" className={sub === 'segmentos' ? 'active' : ''} onClick={() => setSub('segmentos')}>
             Segmentos
@@ -238,7 +258,7 @@ export function CustomersModule({
             {rows.slice(0, 6).map((r) => (
               <span key={r.c.id} className="trk-avatar sm" title={cleanName(r.c.name)}>{initials(r.c.name)}</span>
             ))}
-            {rows.length > 6 && <span className="trk-avatar sm more">+{rows.length - 6}</span>}
+            {rows.length > 6 && <span className="trk-avatar sm more" title={`mais ${(rows.length - 6).toLocaleString('pt-BR')} clientes`}>+{new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(rows.length - 6)}</span>}
           </div>
         </div>
         <div className="bento-card trk-kpi">
@@ -290,7 +310,7 @@ export function CustomersModule({
         <section className="trk-panel cli-panel">
           <div className="cli-filters">
             <div className="cli-chips">
-              {(['todos', 'cliente', 'recorrente', 'lead', 'risco'] as Filter[]).map((f) => (
+              {(['todos', 'ativo', 'lead', 'em_risco', 'inativo', 'perdido'] as Filter[]).map((f) => (
                 <button key={f} type="button" className={`cli-chip ${filter === f ? 'on' : ''}`} onClick={() => setFilter(f)}>
                   {f === 'todos' ? 'Todos' : STATUS_META[f as Status].label}
                   <span className="mono">{stats.counts[f]}</span>
@@ -344,7 +364,7 @@ export function CustomersModule({
               <span />
             </div>
             {visible.length === 0 && <div className="trk-empty-line">Nenhum contato com esses filtros.</div>}
-            {visible.map((r) => (
+            {pagina.itens.map((r) => (
               <button key={r.c.id} type="button" className={`cli-tr ${openId === r.c.id ? 'sel' : ''}`} role="row" onClick={() => setOpenId(r.c.id)}>
                 <span className="cli-who">
                   <span className={`trk-avatar st-${r.status}`}>{initials(r.c.name)}</span>
@@ -369,9 +389,13 @@ export function CustomersModule({
                 <span className="cli-chev"><ChevronRight size={15} /></span>
               </button>
             ))}
+            <MaisItens resta={pagina.resta} total={pagina.total} passo={pagina.passo} onMais={pagina.mais} />
           </div>
         </section>
       )}
+
+      {sub === 'comissoes' && <ComissoesPainel />}
+      {sub === 'continuidade' && <CarteiraPainel abrirCliente={(id) => setOpenId(id)} abrirPropostas={openProposals} />}
 
       {sub === 'segmentos' && (
         <div className="cli-segments">

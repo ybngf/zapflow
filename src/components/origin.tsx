@@ -1,3 +1,4 @@
+import { MASCARA_DE_VALOR, valoresOcultos } from '../lib/valores';
 import React from 'react';
 import { Facebook, Globe, Handshake, Instagram, Link2, Mail, MessageSquare, Music2, Youtube } from 'lucide-react';
 
@@ -82,6 +83,7 @@ export function ChannelTag({ channel }: { channel: ChannelId }) {
 }
 
 export const brl = (v: number, compact = false) =>
+  valoresOcultos() ? MASCARA_DE_VALOR :
   compact && Math.abs(v) >= 10000
     ? `R$ ${(v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mil`
     : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: v % 1 === 0 ? 0 : 2 });

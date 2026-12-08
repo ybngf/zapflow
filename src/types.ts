@@ -10,6 +10,16 @@ export interface ContactDossier {
   updatedAt?: string;
 }
 
+/** Funil de oportunidade (V2). O Principal é o commercialStages de sempre. */
+export interface Funil {
+  id: string;
+  nome: string;
+  etapas: StageDef[];
+  arquivado: boolean;
+  principal: boolean;
+  clientes: number;
+}
+
 export interface StageDef {
   id: string;
   label: string;
@@ -66,6 +76,12 @@ export interface NichePlaybook {
 
 export interface Contact {
   id: string;
+  transferido_para_nome?: string | null;
+  funil_id?: string | null;
+  transferido_em?: string | null;
+  transferido_motivo?: string | null;
+  recebido_de_nome?: string | null;
+  recebido_em?: string | null;
   name: string;
   phone: string;
   stage: string;
@@ -91,12 +107,21 @@ export interface Contact {
   updated_at?: string;
   /** Até quando regras e IA ficam pausadas neste contato (atendente assumiu). */
   ai_paused_until?: string | null;
+  /** Número de WhatsApp da unidade por onde esta conversa acontece. */
+  wa_numero_id?: string | null;
+  /** Atendente responsável pela conversa (multiatendimento). Sem atendente = na fila. */
+  atendente_id?: string | null;
+  atendente_nome?: string | null;
+  /** Setor do atendimento (Vendas, Financeiro…). Vazio = sem setor. */
+  setor_id?: string | null;
+  /** Quando o atendimento foi finalizado (reabre se o cliente escrever depois). */
+  finalizada_em?: string | null;
 }
 
 export interface ChatMessage {
   id: string;
   contact_id: string;
-  sender: 'client' | 'ai' | 'human' | 'system';
+  sender: 'client' | 'ai' | 'human' | 'system' | 'note'; // 'note' = nota interna, só a equipe vê
   agent_name?: string | null;
   body: string;
   meta?: {
@@ -126,6 +151,12 @@ export interface AgentItem {
   tools: string[];
   skills?: string[];
   active: number;
+  /** Quem criou (vazio = agente da unidade). */
+  criado_por?: string | null;
+  criado_por_nome?: string | null;
+  /** A pessoa logada pode editar e apagar este agente. */
+  podeMexer?: boolean;
+  meu?: boolean;
 }
 
 export interface CompanyProfile {
@@ -151,6 +182,10 @@ export interface AgentSkillItem {
   recommendedFor?: string[];
   sourceUrl?: string;
   importedAt?: string;
+  criadoPor?: string | null;
+  criadoPorNome?: string;
+  podeMexer?: boolean;
+  meu?: boolean;
 }
 
 export interface WorkflowItem {
@@ -440,6 +475,8 @@ export interface BootstrapData {
   contacts: Contact[];
   agents: AgentItem[];
   importedAgentSkills?: AgentSkillItem[];
+  /** Gerencia os agentes de todos, as ferramentas e as automações. */
+  gereAgentes?: boolean;
   companyProfile?: CompanyProfile;
   workflows: WorkflowItem[];
   products: ProductItem[];
@@ -453,10 +490,13 @@ export interface BootstrapData {
   nichePlaybooks?: NichePlaybook[];
   crmModules?: { id: string; label: string; blurb: string }[];
   commercialStages: StageDef[];
+  funis?: Funil[];
   operationalStages: StageDef[];
   kanbanHistory?: KanbanHistoryItem[];
   dailyClose: DailyCloseData;
   unifiedMetrics?: UnifiedMetrics;
+  /** Versão da lista de clientes (para a tela só baixar de novo quando mudou). */
+  contatosVersao?: string;
   googleCalendar?: GoogleCalendarStatus;
   packs: NichePack[];
   activePacks: string[];

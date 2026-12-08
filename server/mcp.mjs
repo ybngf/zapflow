@@ -6,6 +6,7 @@ import { sendWhatsAppText } from './baileys.mjs';
 import { moveKanbanCard } from './kanban.mjs';
 import { createMeeting, getAvailability } from './google-calendar.mjs';
 import { checkProductAvailability, listCatalogProducts } from './catalog-v3.mjs';
+import { executarFerramentaV2, FERRAMENTAS_V2 } from './mcp-v2.mjs';
 
 export const MCP_TOOLS = [
   {
@@ -88,6 +89,7 @@ export const MCP_TOOLS = [
     description: 'Faz auditoria técnica rápida do site de um lead para abordagem comercial.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
+  ...FERRAMENTAS_V2,
 ];
 
 export async function handleMcpRequest(req, res) {
@@ -183,6 +185,8 @@ export async function handleMcpRequest(req, res) {
         result = await queryDataJudProcess(args.cnj_number);
       } else if (toolName === 'audit_lead_website') {
         result = await auditLeadWebsite(args.url);
+      } else if (FERRAMENTAS_V2.some((f) => f.name === toolName)) {
+        result = await executarFerramentaV2(toolName, args);
       } else {
         throw new Error(`Ferramenta MCP desconhecida: ${toolName}`);
       }

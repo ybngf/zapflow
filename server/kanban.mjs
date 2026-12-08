@@ -5,9 +5,10 @@
 // com Clientes, Propostas, Pedidos e Financeiro 3.0 (sem forjar pagamento).
 // ============================================================================
 
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, aoAbrirUnidade } from './db.mjs';
 import { logFinanceAudit, syncOrderToFinance } from './finance-v3.mjs';
 import { applyOrderStockLifecycle } from './catalog-v3.mjs';
+import { todasAsEtapas, funilDaEtapa, PRINCIPAL } from './funis.mjs';
 
 export function initKanbanSchema() {
   try { db.exec('ALTER TABLE contacts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -35,7 +36,7 @@ export function initKanbanSchema() {
   `);
 }
 
-initKanbanSchema();
+aoAbrirUnidade(initKanbanSchema);
 
 export function getValidStages(board) {
   if (board === 'commercial') {
@@ -173,7 +174,8 @@ export function moveKanbanCard({
     throw err;
   }
 
-  const validStages = getValidStages(board);
+  // Comercial: vale etapa de qualquer funil (o id da etapa diz o funil; mover para outro funil leva o cliente junto).
+  const validStages = board === 'commercial' ? todasAsEtapas() : getValidStages(board);
   const allowCancel = board === 'operational' && toStage === 'cancelado';
   const stageDef = validStages.find((s) => s.id === toStage);
   if (!stageDef && !allowCancel) {
@@ -210,10 +212,12 @@ export function moveKanbanCard({
 
     db.exec('BEGIN');
     try {
-      db.prepare('UPDATE contacts SET stage = ?, sort_order = ?, updated_at = ? WHERE id = ?').run(
+      const funil = funilDaEtapa(toStage);
+      db.prepare('UPDATE contacts SET stage = ?, sort_order = ?, updated_at = ?, funil_id = ? WHERE id = ?').run(
         toStage,
         insertAt,
         now,
+        funil && funil !== PRINCIPAL ? funil : null,
         entityId
       );
       const updDest = db.prepare('UPDATE contacts SET sort_order = ? WHERE id = ?');
@@ -464,7 +468,8 @@ export function updateBoardStages({ kind, stages }) {
   // Proteção contra remoção de etapa que ainda possui registros
   const validIds = new Set(clean.map((s) => s.id));
   if (kind === 'commercial') {
-    const used = db.prepare('SELECT DISTINCT stage FROM contacts').all().map((r) => r.stage);
+    // Só os clientes do funil Principal: os dos outros funis têm as etapas deles.
+    const used = db.prepare("SELECT DISTINCT stage FROM contacts WHERE funil_id IS NULL OR funil_id = ''").all().map((r) => r.stage);
     const orphaned = used.filter((st) => st && !validIds.has(st));
     if (orphaned.length > 0) {
       const err = new Error(`Não é possível remover a etapa "${orphaned[0]}" porque ainda existem leads nela. Mova-os primeiro.`);

@@ -9,3 +9,16 @@ data/
 
 # Decisões locais do promptmaster
 decisions.md
+
+# Referências internas (escopo, auditorias, rascunhos, posts): ficam só na máquina.
+# O README usa só o ícone e a imagem do post de lançamento.
+docs/*
+!docs/assets/
+docs/assets/*
+!docs/assets/zapflow-icon.svg
+!docs/post-x/
+docs/post-x/*
+!docs/post-x/zapflow-x.png
+DESIGN.md
+CONSULT-METHOD.md
+MAC-README.md

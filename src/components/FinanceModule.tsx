@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BuscaCliente } from './ui/BuscaCliente';
+import { useAosPoucos, MaisItens } from './ui/AosPoucos';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -263,15 +265,18 @@ export function FinanceModule({
   const loadAll = useCallback(async (propagate = false) => {
     setLoading(true);
     try {
-      const [rOv, rProf, rPrices, rAudit] = await Promise.all([
-        fetch(`/api/finance/v3/overview?days=${days}`).then((r) => r.json()),
-        fetch(`/api/finance/v3/profitability?days=${days}`).then((r) => r.json()),
-        fetch('/api/finance/v3/ai/prices').then((r) => r.json()),
-        fetch('/api/finance/v3/audit').then((r) => r.json()),
-      ]);
+      // A visão geral abre a tela; o resto (rentabilidade, preços de IA, auditoria) chega por trás.
+      const json = (u: string) => fetch(u).then((r) => r.json()).catch(() => ({ ok: false }));
+      const pOv = json(`/api/finance/v3/overview?days=${days}`);
+      const pProf = json(`/api/finance/v3/profitability?days=${days}`);
+      const pPrices = json('/api/finance/v3/ai/prices');
+      const pAudit = json('/api/finance/v3/audit');
+      const rOv = await pOv;
       if (!rOv.ok) throw new Error('Falha ao carregar o Financeiro.');
       setLoadError('');
       setOv(rOv);
+      setLoading(false);
+      const [rProf, rPrices, rAudit] = await Promise.all([pProf, pPrices, pAudit]);
       if (rProf.ok) setProf(rProf);
       if (rPrices.ok) {
         setAiPrices(rPrices.prices || []);
@@ -488,6 +493,9 @@ export function FinanceModule({
     toast(`${okCount} lançamento(s) liquidado(s).`);
     await loadAll();
   };
+
+  // Rentabilidade por cliente: com milhares de clientes, desenha aos poucos.
+  const paginaRentab = useAosPoucos<any>(prof?.clients || [], 60, [prof, profTab]);
 
   if (loadError) {
     return (
@@ -1787,7 +1795,7 @@ export function FinanceModule({
                     <tr><th>Cliente</th><th>Origem</th><th className="r">Receita</th><th className="r">Recebido</th><th className="r">Custos + IA</th><th className="r">Contribuição</th><th className="r">Margem</th></tr>
                   </thead>
                   <tbody>
-                    {(prof?.clients || []).map((c: any) => (
+                    {paginaRentab.itens.map((c: any) => (
                       <tr key={c.contactId} className="trk-tbl-row" onClick={() => { setSelectedProfEntity({ kind: 'client', item: c }); setDrawer('prof_detail'); }}>
                         <td><strong>{c.name}</strong></td>
                         <td className="trk-tbl-sub">
@@ -1802,6 +1810,7 @@ export function FinanceModule({
                     ))}
                   </tbody>
                 </table>
+                <MaisItens resta={paginaRentab.resta} total={paginaRentab.total} passo={paginaRentab.passo} onMais={paginaRentab.mais} />
               </div>
             )
           )}
@@ -2338,10 +2347,7 @@ export function FinanceModule({
                 <label>
                   {contractForm.kind === 'client' ? 'Cliente' : 'Fornecedor'}
                   {contractForm.kind === 'client' ? (
-                    <select value={contractForm.contact_id} onChange={(e) => setContractForm({ ...contractForm, contact_id: e.target.value })}>
-                      <option value="">Selecione (opcional)</option>
-                      {contacts.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
+                    <BuscaCliente clientes={contacts} valor={contractForm.contact_id} rotuloVazio="Nenhum (opcional)" onChange={(id) => setContractForm({ ...contractForm, contact_id: id })} />
                   ) : (
                     <select value={contractForm.supplier_id} onChange={(e) => setContractForm({ ...contractForm, supplier_id: e.target.value })}>
                       <option value="">Selecione (opcional)</option>
@@ -2680,7 +2686,7 @@ export function FinanceModule({
               >
                 <label>Valor (R$)<input required type="number" min="0.01" step="0.01" className="mono" value={pixChargeForm.amount} onChange={(e) => setPixChargeForm({ ...pixChargeForm, amount: e.target.value })} /></label>
                 <label>Descrição<input required value={pixChargeForm.description} onChange={(e) => setPixChargeForm({ ...pixChargeForm, description: e.target.value })} /></label>
-                <label>Cliente<select value={pixChargeForm.contact_id} onChange={(e) => setPixChargeForm({ ...pixChargeForm, contact_id: e.target.value })}><option value="">Opcional</option>{contacts.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+                <label>Cliente<BuscaCliente clientes={contacts} valor={pixChargeForm.contact_id} rotuloVazio="Nenhum (opcional)" onChange={(id) => setPixChargeForm({ ...pixChargeForm, contact_id: id })} /></label>
                 <div className="proposal-drawer-actions">
                   <button type="button" className="btn" onClick={() => setDrawer(null)}>Cancelar</button>
                   <button type="submit" className="btn btn-acao">Gerar cobrança</button>

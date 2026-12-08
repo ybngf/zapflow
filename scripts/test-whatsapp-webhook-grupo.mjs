@@ -40,9 +40,16 @@ try {
     await espera(100);
     msgs = (await api(`/api/contacts/${c.id}/messages`)).json;
   }
+  // Sem chave de IA nada vai para o cliente: fica um aviso na conversa, marcado "não enviada", para a equipe.
   const respostas = msgs.filter((m) => m.sender !== 'client');
-  assert.ok(respostas.length > 0, 'houve resposta automática');
-  for (const m of respostas) assert.doesNotMatch(m.body, /BYOK|Conexões|chave de IA/, `aviso interno chegou ao cliente: ${m.body}`);
+  assert.ok(respostas.length > 0, 'a conversa registrou o que aconteceu');
+  const meta = (m) => (typeof m.meta === 'string' ? JSON.parse(m.meta || '{}') : m.meta || {});
+  const aviso = respostas.find((m) => meta(m).aiFailed);
+  assert.ok(aviso, 'aviso de que a IA não respondeu');
+  assert.equal(meta(aviso).sent, false, 'o aviso não foi enviado ao cliente');
+  for (const m of respostas.filter((x) => meta(x).sent !== false)) {
+    assert.doesNotMatch(m.body, /BYOK|Conexões|chave de IA|A IA não respondeu/, `aviso interno chegou ao cliente: ${m.body}`);
+  }
 
   console.log('✅ Webhook ignora grupo e próprio número; cliente não recebe aviso interno.');
 } finally {

@@ -1,3 +1,4 @@
+import { sanitizarHtml } from './sanitizar-html';
 import { buildA4ThemeCss, getA4Theme, type A4ThemeId } from './a4-layout-themes';
 
 /**
@@ -200,11 +201,10 @@ export function buildProposalPrintHtml(
 <body>
   <div class="guia-folha-a4 guia-themed-sheet">
     ${theme.sideBarColor ? '<div class="a4-sidebar-accent"></div>' : ''}
-    <div class="guia-cabecalho">${sections.cabecalho}</div>
-    <div class="guia-corpo">${sections.corpo}</div>
-    <div class="guia-rodape">${sections.rodape}</div>
+    <div class="guia-cabecalho">${sanitizarHtml(sections.cabecalho)}</div>
+    <div class="guia-corpo">${sanitizarHtml(sections.corpo)}</div>
+    <div class="guia-rodape">${sanitizarHtml(sections.rodape)}</div>
   </div>
-  <script>window.addEventListener('load', () => { setTimeout(() => window.print(), 220); });</script>
 </body>
 </html>`;
 }
@@ -215,5 +215,10 @@ export function openHtmlPrintWindow(html: string): boolean {
   win.document.open();
   win.document.write(html);
   win.document.close();
+  // A janela herda o CSP do sistema (sem script inline): quem imprime é o código daqui.
+  win.document.querySelectorAll('[data-imprimir]').forEach((b) => b.addEventListener('click', () => win.print()));
+  const imprimir = () => window.setTimeout(() => win.print(), 220);
+  if (win.document.readyState === 'complete') imprimir();
+  else win.addEventListener('load', imprimir, { once: true });
   return true;
 }

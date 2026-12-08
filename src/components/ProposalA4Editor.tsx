@@ -18,6 +18,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { sanitizarHtml } from '../lib/sanitizar-html';
 import type { Contact, ProposalItem } from '../types';
 import {
   A4_LAYOUT_THEMES,
@@ -240,9 +241,10 @@ export function ProposalA4Editor({ proposal, contact, systemName = 'ZapFlow OS',
     openHtmlPrintWindow(html);
   };
 
-  const renderedHeader = fillMode ? fillProposalVariables(headerHtml, varValues) : headerHtml;
-  const renderedBody = fillMode ? fillProposalVariables(bodyHtml, varValues) : bodyHtml;
-  const renderedFooter = fillMode ? fillProposalVariables(footerHtml, varValues) : footerHtml;
+  // O HTML vem do banco, de colagem ou da IA (com dado de cliente): limpa antes de pôr na tela.
+  const renderedHeader = useMemo(() => sanitizarHtml(fillMode ? fillProposalVariables(headerHtml, varValues) : headerHtml), [fillMode, headerHtml, varValues]);
+  const renderedBody = useMemo(() => sanitizarHtml(fillMode ? fillProposalVariables(bodyHtml, varValues) : bodyHtml), [fillMode, bodyHtml, varValues]);
+  const renderedFooter = useMemo(() => sanitizarHtml(fillMode ? fillProposalVariables(footerHtml, varValues) : footerHtml), [fillMode, footerHtml, varValues]);
 
   const mTop = Math.round(cmParaPx(margins.superior));
   const mBottom = Math.round(cmParaPx(margins.inferior));

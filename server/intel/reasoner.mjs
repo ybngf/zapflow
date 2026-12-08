@@ -716,7 +716,9 @@ export function planLocal(question, context, interp = null, { round = 1, missing
 
 async function planWithLlm(question, context, interp, aiConfig, fetchImpl = fetch) {
   if (!aiConfig || aiConfig.effectiveMode !== 'llm' || !aiConfig.configured) return null;
-  const defs = listToolDefs().filter(t => !t.sensitive && !['list_public_apis','call_public_api'].includes(t.name));
+  // O planejador só lê: ferramenta que grava (marcar/remarcar/cancelar reunião) vira proposta,
+  // nunca roda sozinha a partir do que o modelo decidiu.
+  const defs = listToolDefs().filter(t => !t.sensitive && (t.permissions || ['read']).every((p) => p === 'read') && !['list_public_apis','call_public_api'].includes(t.name));
   const catalog = defs.map((t) => `- ${t.name}: ${t.description}`).join('\n');
   const sys = `Você é o planejador da Consulta ZapFlow. Responda APENAS JSON válido:
 {"steps":[{"tool":"nome","args":{...}}]}

@@ -1,4 +1,5 @@
 import { safeFetch } from './net-guard.mjs';
+import { primeiraTag, textoCurto } from './texto-seguro.mjs';
 // Pacotes de Superpoderes por Nicho (Advogado DataJud CNJ, Nutri, Agência/Site, Loja/Estoque, Imobiliária, Infoprodutor)
 
 export const NICHE_PACKS = [
@@ -155,10 +156,13 @@ export async function auditLeadWebsite(rawUrl) {
     const { res, url: finalUrl } = await safeFetch(url, {
       headers: { 'User-Agent': 'ZapFlowOS-LeadAuditor/1.0' },
       signal: AbortSignal.timeout(8000),
+      // Para ver título, viewport e link de WhatsApp, o começo da página basta.
+      maxBytes: 512 * 1024,
     });
     const html = await res.text();
     const ms = Date.now() - started;
-    const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/\s+/g, ' ').trim();
+    // Leitura linear: a regex antiga travava o servidor com uma página de "<title>" sem fechar.
+    const title = textoCurto(primeiraTag(html, 'title', { maiusculas: true })?.conteudo, 200);
     const hasViewport = /name=["']viewport["']/i.test(html);
     const hasHttps = finalUrl.startsWith('https://');
     const hasWhatsApp = /wa\.me|api\.whatsapp\.com|whatsapp/i.test(html);

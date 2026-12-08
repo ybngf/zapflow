@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { MaisItens, useAosPoucos } from './ui/AosPoucos';
+import { comUnidade } from '../lib/rede';
 import {
   Activity,
   AlertTriangle,
@@ -230,7 +232,7 @@ export function TrackingModule({
 
   // Funnel stage drill-down & scope + Selected origin folder
   const [funnelScope, setFunnelScope] = useState<FunnelScope>('base');
-  const [funnelStageContacts, setFunnelStageContacts] = useState<{ label: string; contacts: any[] } | null>(null);
+  const [funnelStageContacts, setFunnelStageContacts] = useState<{ label: string; contacts: any[]; total?: number } | null>(null);
   const [selectedFolderKey, setSelectedFolderKey] = useState<string | null>(null);
   const [assigningId, setAssigningId] = useState<string | null>(null);
 
@@ -373,15 +375,14 @@ export function TrackingModule({
       return true;
     });
   }, [data, journeyFilter, journeySearch]);
+  const paginaJornadas = useAosPoucos(filteredJourneys, 40, [journeyFilter, journeySearch]);
 
   const originFolders = useMemo(() => {
-    const list: any[] = data?.journeys || [];
+    // As pastas vêm contadas na base inteira (originSummary); "items" é só uma amostra para a lista.
+    const resumo: any[] = data?.originSummary || [];
     const tones = ['lilas', 'azul', 'menta', 'sol'] as const;
-    const map = new Map<string, { key: string; label: string; searchKey: string; items: any[]; revenue: number; sales: number }>();
-    for (const j of list) {
-      const raw = String(j.firstOrigin?.source || j.lastOrigin?.source || '');
-      const key = raw ? raw.toLowerCase() : '__direct__';
-      const label = raw
+    const rotulo = (raw: string, key: string) =>
+      raw
         ? ({
             instagram: 'Instagram',
             google: 'Google',
@@ -394,15 +395,8 @@ export function TrackingModule({
             site: 'Site',
           } as Record<string, string>)[key] || raw.replace(/[-_]+/g, ' ').replace(/\b\w/g, (m: string) => m.toUpperCase())
         : 'Direto / Sem origem';
-      const cur: { key: string; label: string; searchKey: string; items: any[]; revenue: number; sales: number } =
-        map.get(key) || { key, label, searchKey: raw, items: [], revenue: 0, sales: 0 };
-      cur.items.push(j);
-      cur.revenue += Number(j.netRevenue || 0);
-      cur.sales += Number(j.ordersCount || 0);
-      map.set(key, cur);
-    }
-    return Array.from(map.values())
-      .sort((a, b) => b.items.length - a.items.length)
+    return resumo
+      .map((p) => ({ key: p.key as string, label: rotulo(String(p.source || ''), p.key), searchKey: String(p.source || ''), items: p.items as any[], total: Number(p.total || 0), revenue: Number(p.revenue || 0), sales: Number(p.sales || 0) }))
       .slice(0, 4)
       .map((f, idx) => ({ ...f, tone: tones[idx % tones.length] }));
   }, [data]);
@@ -727,7 +721,7 @@ export function TrackingModule({
             ) : (
               <div className="trk-flat-list">
                 {links.map((l: any) => {
-                  const url = `${basePublic}/r/${l.slug}`;
+                  const url = comUnidade(`${basePublic}/r/${l.slug}`);
                   return (
                     <div key={l.id} className="trk-flat-item">
                       <div className="trk-flat-main">
@@ -1100,6 +1094,20 @@ export function TrackingModule({
   const coveragePct = health ? Math.round(Number(health.originCoveragePct || 0)) : 0;
   const activeAdvFiltersCount = [sourceFilter !== 'all', accountFilter !== 'all', statusFilter !== 'all'].filter(Boolean).length;
 
+  // Primeira carga: esqueleto em vez de zeros (com base grande os números levam um instante).
+  if (loading && !data) {
+    return (
+      <div className="miolo trk" aria-busy="true">
+        <div className="bento-grid-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="bento-card fin-skeleton" />
+          ))}
+        </div>
+        <div className="fin-skeleton fin-skeleton-lg" />
+      </div>
+    );
+  }
+
   return (
     <div className="miolo trk">
       {/* Toolbar limpa inspirada na referência: sub-abas em pílulas + período 7d/30d/90d + CTA */}
@@ -1260,7 +1268,7 @@ export function TrackingModule({
               <div className="trk-folders-grid">
                 {originFolders.map((folder) => {
                   const previewLeads = folder.items.slice(0, 4);
-                  const extra = Math.max(0, folder.items.length - previewLeads.length);
+                  const extra = Math.max(0, folder.total - previewLeads.length);
                   const isSelected = selectedFolderKey === folder.key;
                   return (
                     <button
@@ -1286,7 +1294,7 @@ export function TrackingModule({
                         <div className="trk-folder-mid">
                           <strong>{folder.label}</strong>
                           <span className="mono">
-                            {folder.revenue > 0 ? `${brl(folder.revenue)} · ${folder.sales} pedido(s)` : `${folder.items.length} lead(s) na base`}
+                            {folder.revenue > 0 ? `${brl(folder.revenue)} · ${folder.sales.toLocaleString('pt-BR')} pedido(s)` : `${folder.total.toLocaleString('pt-BR')} lead(s) na base`}
                           </span>
                         </div>
                         <div className="trk-folder-foot">
@@ -1296,10 +1304,10 @@ export function TrackingModule({
                                 {initials(ld.name)}
                               </span>
                             ))}
-                            {extra > 0 && <span className="trk-mini-av is-more mono">+{extra}</span>}
+                            {extra > 0 && <span className="trk-mini-av is-more mono" title={`mais ${extra.toLocaleString('pt-BR')}`}>+{new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(extra)}</span>}
                           </div>
                           <span className="trk-folder-count mono">
-                            {folder.items.length} {folder.items.length === 1 ? 'contato' : 'contatos'}
+                            {folder.total.toLocaleString('pt-BR')} {folder.total === 1 ? 'contato' : 'contatos'}
                           </span>
                         </div>
                       </div>
@@ -1314,12 +1322,12 @@ export function TrackingModule({
                   <div className="trk-panel-head">
                     <div>
                       <h3>
-                        Pasta: {selectedFolder.label} ({selectedFolder.items.length})
+                        Pasta: {selectedFolder.label} ({selectedFolder.total.toLocaleString('pt-BR')})
                       </h3>
                       <p>
                         {selectedFolder.key === '__direct__'
                           ? 'Classifique a origem real destes contatos para aumentar a cobertura da base e atribuir vendas.'
-                          : `${selectedFolder.items.length} contato(s) · ${selectedFolder.sales} pedido(s) · Receita acumulada: ${brl(selectedFolder.revenue)}.`}
+                          : `${selectedFolder.total.toLocaleString('pt-BR')} contato(s) · ${selectedFolder.sales.toLocaleString('pt-BR')} pedido(s) · Receita acumulada: ${brl(selectedFolder.revenue)}.`}
                       </p>
                     </div>
                     <div className="trk-inline-actions">
@@ -1496,7 +1504,7 @@ export function TrackingModule({
                           type="button"
                           disabled={!hasContacts}
                           className={`trk-stage-node ${hasContacts ? 'clickable' : ''} ${isActive ? 'active' : ''}`}
-                          onClick={() => hasContacts && setFunnelStageContacts(isActive ? null : { label: st.label, contacts: st.contacts || [] })}
+                          onClick={() => hasContacts && setFunnelStageContacts(isActive ? null : { label: st.label, contacts: st.contacts || [], total: Number(st.count) || (st.contacts || []).length })}
                         >
                           <span className="trk-stage-bar" aria-hidden="true">
                             <i style={{ width: `${fillPct}%` }} />
@@ -1524,7 +1532,7 @@ export function TrackingModule({
                 <div className="trk-panel-head">
                   <div>
                     <h3>
-                      {funnelStageContacts.label} ({funnelStageContacts.contacts.length})
+                      {funnelStageContacts.label} ({(funnelStageContacts.total ?? funnelStageContacts.contacts.length).toLocaleString('pt-BR')})
                     </h3>
                   </div>
                   <button type="button" className="btn btn-quieto" onClick={() => setFunnelStageContacts(null)}>
@@ -1882,7 +1890,7 @@ export function TrackingModule({
             </div>
           ) : (
             <div className="trk-journeys">
-              {filteredJourneys.map((j: any) => {
+              {paginaJornadas.itens.map((j: any) => {
                 const flow = deriveJourneyFlow(j);
                 const ch = resolveJourneyChannel(j);
                 const isExpanded = expandedJourneyId === j.contactId;
@@ -2030,6 +2038,7 @@ export function TrackingModule({
                   </article>
                 );
               })}
+              <MaisItens resta={paginaJornadas.resta} total={paginaJornadas.total} passo={paginaJornadas.passo} onMais={paginaJornadas.mais} />
             </div>
           )}
         </section>
@@ -2694,7 +2703,7 @@ export function TrackingModule({
               ) : (
                 <div className="trk-flat-list trk-w100">
                   {(health?.sites || []).map((s: any) => {
-                    const snippet = `<script async src="${basePublic}/t/sdk.js?key=${s.public_key}"></script>`;
+                    const snippet = `<script async src="${comUnidade(`${basePublic}/t/sdk.js?key=${s.public_key}`)}"></script>`;
                     return (
                       <div key={s.id} className="trk-site-row">
                         <div className="trk-flat-item">

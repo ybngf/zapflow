@@ -1,4 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { MaisItens } from './ui/AosPoucos';
+import { BuscaCliente } from './ui/BuscaCliente';
 import {
   ArrowDown,
   ArrowUp,
@@ -34,6 +36,8 @@ import {
   Wrench,
   X,
   XCircle,
+  Archive as ArchiveIcon,
+  GitBranch,
 } from 'lucide-react';
 import type { BootstrapData, Contact, KanbanHistoryItem, OrderItem } from '../types';
 import { EnergyBar, RingGauge, SegmentBlocks } from './BentoWidgets';
@@ -95,6 +99,13 @@ export function KanbanModule({
   openInbox,
 }: Props) {
   const [editingStages, setEditingStages] = useState(false);
+  // Vários funis (V2): o Principal é o de sempre; os outros vêm de /api/funis.
+  const [funilAtual, setFunilAtual] = useState('principal');
+  const [novoFunil, setNovoFunil] = useState<string | null>(null);
+  const funisExtras = (data.funis || []).filter((f) => !f.principal && !f.arquivado);
+  const funilExtra = funisExtras.find((f) => f.id === funilAtual) || null;
+  const etapasDeFunisExtras = useMemo(() => new Set((data.funis || []).filter((f) => !f.principal).flatMap((f) => f.etapas.map((e) => e.id))), [data.funis]);
+  const doFunilAtual = (c: Contact) => (funilExtra ? c.funil_id === funilExtra.id : !c.funil_id || !(data.funis || []).some((f) => f.id === c.funil_id && !f.principal));
   const [newStageLabel, setNewStageLabel] = useState('');
   const [sortMode, setSortMode] = useState<'manual' | 'value_desc' | 'recent'>('manual');
   const [searchQuery, setSearchQuery] = useState('');
@@ -108,10 +119,16 @@ export function KanbanModule({
   // Estado + Ref de drag para confiabilidade total entre Safari/Chrome/WebKit
   const dragRef = useRef<{ board: 'commercial' | 'operational'; id: string } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  // Cada coluna desenha 30 cartões e traz mais ao rolar (10 mil leads travavam o Funil).
+  const PASSO_RAIA = 30;
+  const [limiteRaia, setLimiteRaia] = useState<Record<string, number>>({});
+  const maisNaRaia = (id: string) => setLimiteRaia((m) => ({ ...m, [id]: (m[id] || PASSO_RAIA) + PASSO_RAIA }));
   const [dropTarget, setDropTarget] = useState<{ stageId: string; index: number | null } | null>(null);
 
   const commercialStages = useMemo(() => {
-    const base = data.commercialStages?.length
+    const base = funilExtra
+      ? funilExtra.etapas
+      : data.commercialStages?.length
       ? data.commercialStages
       : [
           { id: 'novo', label: 'Novo' },
@@ -122,14 +139,16 @@ export function KanbanModule({
         ];
     const known = new Set(base.map((s) => s.id));
     const extras: { id: string; label: string }[] = [];
+    // Cliente numa etapa que não é deste funil (ex.: "Perdido") ganha a coluna "Outros", sem sumir do quadro.
     for (const c of data.contacts) {
-      if (c.stage && !known.has(c.stage)) {
+      if (!doFunilAtual(c)) continue;
+      if (c.stage && !known.has(c.stage) && !etapasDeFunisExtras.has(c.stage)) {
         known.add(c.stage);
         extras.push({ id: c.stage, label: `Outros (${c.stage})` });
       }
     }
     return [...base, ...extras];
-  }, [data.commercialStages, data.contacts]);
+  }, [data.commercialStages, data.contacts, funilExtra, etapasDeFunisExtras]);
 
   const operationalStages = useMemo(() => {
     const base = data.operationalStages?.length
@@ -295,13 +314,16 @@ export function KanbanModule({
 
   const saveStagesList = async (kind: 'commercial' | 'operational', nextList: { id: string; label: string }[], msg: string) => {
     try {
-      const r = await fetch('/api/settings/stages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, stages: nextList }),
-      });
+      const extra = kind === 'commercial' && funilExtra;
+      const r = extra
+        ? await fetch(`/api/funis/${funilExtra.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ etapas: nextList }) })
+        : await fetch('/api/settings/stages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind, stages: nextList }),
+          });
       const out = await r.json();
-      if (!r.ok || !out.ok) {
+      if (!r.ok || (!extra && !out.ok)) {
         toast(out.error || 'Não foi possível salvar as etapas.');
         return;
       }
@@ -348,6 +370,7 @@ export function KanbanModule({
   const filteredContacts = useMemo(
     () =>
       data.contacts.filter((c) => {
+        if (!doFunilAtual(c)) return false;
         if (!q) return true;
         return (
           c.name.toLowerCase().includes(q) ||
@@ -355,7 +378,8 @@ export function KanbanModule({
           (c.dossier?.pain || '').toLowerCase().includes(q)
         );
       }),
-    [data.contacts, q]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data.contacts, q, funilAtual, data.funis]
   );
 
   const filteredOrders = useMemo(
@@ -538,11 +562,11 @@ export function KanbanModule({
       {editingStages && (
         <section className="folha" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="folha-titulo">
-            <span>Personalizar etapas ({funnelMode === 'comercial' ? 'Funil Comercial' : 'Funil Operacional'})</span>
+            <span>Personalizar etapas ({funnelMode === 'comercial' ? `Funil ${funilExtra ? funilExtra.nome : 'Principal'}` : 'Funil Operacional'})</span>
             <button className="btn btn-quieto" type="button" onClick={() => setEditingStages(false)}>Fechar</button>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {(funnelMode === 'comercial' ? data.commercialStages : data.operationalStages).map((st, idx, arr) => (
+            {(funnelMode === 'comercial' ? (funilExtra ? funilExtra.etapas : data.commercialStages) : data.operationalStages).map((st, idx, arr) => (
               <div key={st.id} className="kb-stage-chip">
                 <input
                   className="input"
@@ -612,7 +636,7 @@ export function KanbanModule({
               type="button"
               onClick={async () => {
                 if (!newStageLabel.trim()) return;
-                const base = funnelMode === 'comercial' ? data.commercialStages : data.operationalStages;
+                const base = funnelMode === 'comercial' ? (funilExtra ? funilExtra.etapas : data.commercialStages) : data.operationalStages;
                 const id = newStageLabel.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_');
                 const list = [...base, { id: id || `etapa_${base.length + 1}`, label: newStageLabel.trim() }];
                 setNewStageLabel('');
@@ -630,21 +654,15 @@ export function KanbanModule({
         <section className="folha kb-new-order">
           <div>
             <label className="rotulo">Cliente cadastrado (opcional)</label>
-            <select
-              className="select"
-              value={ordContactId}
-              onChange={(e) => {
-                const cid = e.target.value;
+            <BuscaCliente
+              clientes={data.contacts}
+              valor={ordContactId}
+              rotuloVazio="Cliente avulso"
+              onChange={(cid, found) => {
                 setOrdContactId(cid);
-                const found = data.contacts.find((c) => c.id === cid);
                 if (found) setOrdCustomer(found.name);
               }}
-            >
-              <option value="">Cliente avulso</option>
-              {data.contacts.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+            />
           </div>
           <div>
             <label className="rotulo">Nome no pedido</label>
@@ -707,6 +725,57 @@ export function KanbanModule({
             Lançar pedido
           </button>
         </section>
+      )}
+
+      {/* Vários funis: cada cliente anda no dele */}
+      {funnelMode === 'comercial' && (
+        <div className="kb-funis" role="tablist" aria-label="Funis">
+          <GitBranch size={14} className="kb-funis-icone" aria-hidden />
+          {[{ id: 'principal', nome: 'Principal', clientes: (data.funis || []).find((f) => f.principal)?.clientes ?? data.contacts.length }, ...funisExtras].map((f) => (
+            <button key={f.id} type="button" role="tab" aria-selected={funilAtual === f.id} className={`kb-funil${funilAtual === f.id ? ' ativo' : ''}`} onClick={() => setFunilAtual(f.id)}>
+              {f.nome} <small>{f.clientes}</small>
+            </button>
+          ))}
+          {novoFunil === null ? (
+            <button type="button" className="kb-funil novo" onClick={() => setNovoFunil('')}><Plus size={13} /> Funil</button>
+          ) : (
+            <form
+              className="kb-funil-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const r = await fetch('/api/funis', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nome: novoFunil }) });
+                const out = await r.json();
+                if (!r.ok) return toast(out.error || 'Não foi possível criar o funil.');
+                setNovoFunil(null);
+                await reloadBootstrap();
+                setFunilAtual(out.id);
+                setEditingStages(true);
+                toast(`Funil "${out.nome}" criado. Ajuste as etapas dele.`);
+              }}
+            >
+              <input className="input" autoFocus required maxLength={60} placeholder="Ex.: Corporativo, Rápido" value={novoFunil} onChange={(e) => setNovoFunil(e.target.value)} />
+              <button type="submit" className="btn btn-acao">Criar</button>
+              <button type="button" className="btn btn-quieto" onClick={() => setNovoFunil(null)}>Cancelar</button>
+            </form>
+          )}
+          {funilExtra && (
+            <button
+              type="button"
+              className="kb-funil arquivar"
+              title="Arquivar este funil (só se não tiver cliente)"
+              onClick={async () => {
+                const r = await fetch(`/api/funis/${funilExtra.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ arquivado: true }) });
+                const out = await r.json();
+                if (!r.ok) return toast(out.error || 'Não foi possível arquivar.');
+                setFunilAtual('principal');
+                await reloadBootstrap();
+                toast(`Funil "${funilExtra.nome}" arquivado.`);
+              }}
+            >
+              <ArchiveIcon size={13} /> Arquivar
+            </button>
+          )}
+        </div>
       )}
 
       {/* QUADRO COMERCIAL */}
@@ -776,7 +845,7 @@ export function KanbanModule({
                   {list.length === 0 ? (
                     <div className="raia-vazia">Solte um lead aqui</div>
                   ) : (
-                    list.map((c, cardIdx) => {
+                    list.slice(0, limiteRaia[st.id] || PASSO_RAIA).map((c, cardIdx) => {
                       const displayName = c.name.replace(/\s*\(Exemplo\)\s*$/i, '');
                       const { Icon: NicheIcon, label: nicheLabel, tone } = getLeadVisual(c);
                       const isHot = (c.dossier?.urgency || '').toLowerCase().includes('alta') || (c.dossier?.tags || []).includes('quente');
@@ -922,6 +991,7 @@ export function KanbanModule({
                       );
                     })
                   )}
+                  <MaisItens compacto resta={Math.max(0, list.length - (limiteRaia[st.id] || PASSO_RAIA))} total={list.length} passo={PASSO_RAIA} onMais={() => maisNaRaia(st.id)} />
                   {isDropTarget && <div className="raia-drop-hint">Soltar em {st.label}</div>}
                 </div>
               </section>
@@ -995,7 +1065,7 @@ export function KanbanModule({
                   {list.length === 0 ? (
                     <div className="raia-vazia">Solte um pedido aqui</div>
                   ) : (
-                    list.map((o, cardIdx) => {
+                    list.slice(0, limiteRaia[`op:${st.id}`] || PASSO_RAIA).map((o, cardIdx) => {
                       const fin = byOrderFin[o.id];
                       const finTag = finBadgeLabel(fin?.status);
                       const isDragging = draggingId === o.id;
@@ -1104,6 +1174,7 @@ export function KanbanModule({
                       );
                     })
                   )}
+                  <MaisItens compacto resta={Math.max(0, list.length - (limiteRaia[`op:${st.id}`] || PASSO_RAIA))} total={list.length} passo={PASSO_RAIA} onMais={() => maisNaRaia(`op:${st.id}`)} />
                   {isDropTarget && <div className="raia-drop-hint">Soltar em {st.label}</div>}
                 </div>
               </section>

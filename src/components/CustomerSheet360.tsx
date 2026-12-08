@@ -26,8 +26,16 @@ import {
   Trash2,
   UserRound,
   Wallet,
+  History,
+  Gauge,
+  ArrowRightLeft,
 } from 'lucide-react';
 import type { BootstrapData, Contact, MeetingItem, OrderItem, ProposalItem } from '../types';
+import { buscarCep, digitosDoCep, mascaraCep, podeTrocar } from '../lib/cep';
+import { LinhaDoTempoCliente } from './LinhaDoTempoCliente';
+import { CabineCliente } from './CabineCliente';
+import { CamposProprios } from './CamposProprios';
+import { TransferirCliente } from './TransferirCliente';
 import { A4_LAYOUT_THEMES, type A4ThemeId } from '../lib/a4-layout-themes';
 import {
   cleanClientText,
@@ -37,14 +45,14 @@ import {
 } from '../lib/client-dossier-pdf';
 import { CHANNELS, ChannelId, ChannelMark, brl, cleanName, fmtPhone, initials, relTime } from './origin';
 
-type SheetTab = 'mapa' | 'dados' | 'negocios' | 'interacoes';
+type SheetTab = 'resumo' | 'dados' | 'negocios' | 'interacoes' | 'historico';
 
 type Props = {
   contact: Contact;
   orders: OrderItem[];
   revenue: number;
   ticket: number;
-  status: 'lead' | 'cliente' | 'recorrente' | 'risco';
+  status: 'lead' | 'ativo' | 'em_risco' | 'inativo' | 'perdido';
   statusLabel: string;
   statusTone: string;
   channel: ChannelId;
@@ -57,7 +65,7 @@ type Props = {
   openProposals?: () => void;
 };
 
-const STAGE_OPTIONS = [
+const STAGE_PADRAO = [
   { id: 'novo', label: 'Novo' },
   { id: 'qualificacao', label: 'Em análise' },
   { id: 'proposta', label: 'Proposta' },
@@ -111,7 +119,8 @@ export function CustomerSheet360({
   newOrderFor,
   openProposals,
 }: Props) {
-  const [tab, setTab] = useState<SheetTab>('mapa');
+  const [tab, setTab] = useState<SheetTab>('resumo');
+  const [transferindo, setTransferindo] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
@@ -228,6 +237,43 @@ export function CustomerSheet360({
     });
   }, [c]);
 
+  // CEP: com 8 dígitos, busca cidade, UF e rua e preenche o que estiver vazio
+  // (ou o que veio do CEP anterior). Ao salvar, o cliente entra no mapa por esse endereço.
+  const [cepStatus, setCepStatus] = useState<{ tipo: 'buscando' | 'ok' | 'erro'; texto: string } | null>(null);
+  const cepConsultado = React.useRef<{ cep: string; city: string; state: string; address: string } | null>(null);
+  const mudarCep = async (valor: string) => {
+    const comMascara = mascaraCep(valor);
+    const digitos = digitosDoCep(comMascara);
+    setForm((f) => ({ ...f, cep: comMascara }));
+    if (digitos.length !== 8) {
+      setCepStatus(null);
+      return;
+    }
+    if (cepConsultado.current?.cep === digitos) return;
+    setCepStatus({ tipo: 'buscando', texto: 'Buscando o endereço…' });
+    try {
+      const e = await buscarCep(digitos);
+      const anterior = cepConsultado.current;
+      const novo = { cep: digitos, city: e.cidade, state: e.uf, address: e.endereco };
+      cepConsultado.current = novo;
+      setForm((f) => (digitosDoCep(f.cep) !== digitos ? f : {
+        ...f,
+        city: novo.city && podeTrocar(f.city, anterior?.city) ? novo.city : f.city,
+        state: novo.state && podeTrocar(f.state, anterior?.state) ? novo.state : f.state,
+        address: novo.address && podeTrocar(f.address, anterior?.address) ? novo.address : f.address,
+      }));
+      setCepStatus({ tipo: 'ok', texto: [e.cidade, e.uf].filter(Boolean).join(' / ') || 'CEP encontrado' });
+    } catch (err) {
+      setCepStatus({ tipo: 'erro', texto: err instanceof Error ? err.message : 'Não achei esse CEP.' });
+    }
+  };
+
+  // As etapas do funil em que este cliente anda (o Principal ou outro); "Perdido" continua disponível.
+  const STAGE_OPTIONS = (() => {
+    const base = (c.funil_id && data.funis?.find((f) => f.id === c.funil_id)?.etapas) || (data.commercialStages?.length ? data.commercialStages : STAGE_PADRAO.filter((x) => x.id !== 'perdido'));
+    const lista = base.some((x) => x.id === 'perdido') ? base : [...base, { id: 'perdido', label: 'Perdido' }];
+    return lista.some((x) => x.id === c.stage) || !c.stage ? lista : [...lista, { id: c.stage, label: c.stage }];
+  })();
   const patchCustomer = async (body: Record<string, unknown>, msg: string) => {
     setSaving(true);
     try {
@@ -416,6 +462,11 @@ export function CustomerSheet360({
                 <FileText size={14} /> Proposta A4
               </button>
             )}
+            {!c.transferido_para_nome && (
+              <button type="button" className="btn" onClick={() => setTransferindo(true)}>
+                <ArrowRightLeft size={14} /> Transferir
+              </button>
+            )}
             <button type="button" className="btn btn-acao" onClick={() => openChat(c.id)}>
               <MessageSquare size={14} /> Conversa
             </button>
@@ -423,20 +474,49 @@ export function CustomerSheet360({
         </div>
       </header>
 
+      {c.transferido_para_nome && (
+        <div className="cli360-faixa" role="status">
+          <ArrowRightLeft size={15} /> Transferido para <strong>{c.transferido_para_nome}</strong>
+          {c.transferido_em && <> em {new Date(c.transferido_em).toLocaleDateString('pt-BR')}</>}
+          {c.transferido_motivo && <small>· {c.transferido_motivo}</small>}
+        </div>
+      )}
+      {c.recebido_de_nome && !c.transferido_para_nome && (
+        <div className="cli360-faixa" role="status">
+          <ArrowRightLeft size={15} /> Veio de <strong>{c.recebido_de_nome}</strong>
+          {c.recebido_em && <> em {new Date(c.recebido_em).toLocaleDateString('pt-BR')}</>}
+          <small>· as notas e a conversa de lá estão no histórico</small>
+        </div>
+      )}
+      {transferindo && (
+        <TransferirCliente
+          clienteId={c.id}
+          onFechar={() => setTransferindo(false)}
+          onFeito={async (msg) => {
+            setTransferindo(false);
+            toast(msg);
+            await Promise.all([reload(), load360()]);
+          }}
+        />
+      )}
+
       {/* Sub-abas limpas da folha 360° */}
       <div className="cli360-nav">
         <div className="segmentado" role="tablist" aria-label="Visões do cliente">
-          <button type="button" role="tab" aria-selected={tab === 'mapa'} className={tab === 'mapa' ? 'active' : ''} onClick={() => setTab('mapa')}>
-            <Brain size={14} /> Mapa Mental 360°
+          <button type="button" role="tab" aria-selected={tab === 'resumo'} className={tab === 'resumo' ? 'active' : ''} onClick={() => setTab('resumo')}>
+            <Gauge size={14} /> Resumo
           </button>
           <button type="button" role="tab" aria-selected={tab === 'dados'} className={tab === 'dados' ? 'active' : ''} onClick={() => setTab('dados')}>
-            <UserRound size={14} /> Ficha Completa
+            <UserRound size={14} /> Dados e briefing
           </button>
           <button type="button" role="tab" aria-selected={tab === 'negocios'} className={tab === 'negocios' ? 'active' : ''} onClick={() => setTab('negocios')}>
-            <FileText size={14} /> Pedidos & Documentos ({liveOrders.length + proposals.length})
+            <FileText size={14} /> Negócios <em className="cli360-tab-n">{liveOrders.length + proposals.length}</em>
           </button>
           <button type="button" role="tab" aria-selected={tab === 'interacoes'} className={tab === 'interacoes' ? 'active' : ''} onClick={() => setTab('interacoes')}>
-            <MessageSquare size={14} /> Conversas & Agenda ({messages.length + meetings.length})
+            <MessageSquare size={14} /> Conversas e agenda <em className="cli360-tab-n">{messages.length + meetings.length}</em>
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'historico'} className={tab === 'historico' ? 'active' : ''} onClick={() => setTab('historico')}>
+            <History size={14} /> Linha do tempo
           </button>
         </div>
         <div className="cli360-tags-inline">
@@ -450,7 +530,7 @@ export function CustomerSheet360({
       </div>
 
       {/* === ABA 1: MAPA MENTAL & VISÃO 360° === */}
-      {tab === 'mapa' && (
+      {tab === 'resumo' && (
         <>
           <div className="bento-grid-4">
             <div className="bento-card trk-kpi">
@@ -514,23 +594,11 @@ export function CustomerSheet360({
             </div>
           </div>
 
-          {/* MAPA MENTAL VISUAL DO CLIENTE (HUB CENTRAL + 6 RAMOS) */}
-          <section className="cli360-mindmap-card">
-            <div className="cli360-section-head">
-              <div>
-                <h3>Mapa Mental do Cliente</h3>
-                <p>Visão completa de todos os pilares do lead em uma folha só. Clique em qualquer ramo para aprofundar ou editar.</p>
-              </div>
-              <button type="button" className="btn" onClick={() => { setTab('dados'); setEditing(true); }}>
-                <Pencil size={13} /> Editar ficha
-              </button>
-            </div>
+          {/* Quem é: perfil, origem, briefing e contato — cada cartão leva para onde o dado mora. */}
+          <section className="cli360-quem" aria-label="Quem é o cliente">
 
-            <div className="cli360-mindmap">
-              {/* Coluna esquerda: 3 ramos */}
-              <div className="mm-col">
                 <button type="button" className="mm-node" onClick={() => setTab('dados')}>
-                  <div className="mm-node-head"><Building2 size={15} /> <strong>1. Perfil & Dados Fiscais</strong></div>
+                  <div className="mm-node-head"><Building2 size={15} /> <strong>Perfil</strong></div>
                   <ul>
                     <li><span>Doc:</span> <b className="mono">{c.doc || 'Não informado'}</b></li>
                     <li><span>Local:</span> <b>{c.city ? `${c.city}${d.state ? `/${d.state}` : ''}` : 'Não informado'}</b></li>
@@ -540,7 +608,7 @@ export function CustomerSheet360({
                 </button>
 
                 <button type="button" className="mm-node" onClick={() => setTab('dados')}>
-                  <div className="mm-node-head"><Compass size={15} /> <strong>2. Origem & Rastreamento</strong></div>
+                  <div className="mm-node-head"><Compass size={15} /> <strong>De onde veio</strong></div>
                   <ul>
                     <li><span>Canal:</span> <b>{CHANNELS[channel].label}</b></li>
                     <li><span>Fonte:</span> <b className="mono">{c.origin_source || 'direto'}</b></li>
@@ -550,7 +618,7 @@ export function CustomerSheet360({
                 </button>
 
                 <button type="button" className="mm-node" onClick={() => { setTab('dados'); setEditing(true); }}>
-                  <div className="mm-node-head"><Sparkles size={15} /> <strong>3. Dossiê IA & Dores</strong></div>
+                  <div className="mm-node-head"><Sparkles size={15} /> <strong>Briefing</strong></div>
                   <ul>
                     <li><span>Dor:</span> <b>{cleanClientText(d.pain) || 'Mapear dor principal'}</b></li>
                     <li><span>Objeção:</span> <b>{cleanClientText(d.objections) || 'Nenhuma registrada'}</b></li>
@@ -558,49 +626,8 @@ export function CustomerSheet360({
                     <li><span>Produto ideal:</span> <b>{recommendedProduct?.name || 'Sob medida'}</b></li>
                   </ul>
                 </button>
-              </div>
-
-              {/* Hub Central */}
-              <div className="mm-center">
-                <div className="mm-hub">
-                  <span className={`trk-avatar xl st-${status}`}>{initials(c.name)}</span>
-                  <strong>{cleanName(c.name)}</strong>
-                  <span className="mono mm-hub-phone">{fmtPhone(c.phone)}</span>
-                  <div className="mm-hub-pills">
-                    <span>{statusLabel}</span>
-                    <span>{STAGE_OPTIONS.find((s) => s.id === c.stage)?.label || c.stage}</span>
-                  </div>
-                  <div className="mm-hub-ltv">
-                    <small>{revenue > 0 ? 'Faturado (pedidos)' : 'Em negociação'}</small>
-                    <b className="mono">{revenue > 0 ? brl(revenue) : brl(Number(c.deal_value || 0))}</b>
-                  </div>
-                </div>
-              </div>
-
-              {/* Coluna direita: 3 ramos */}
-              <div className="mm-col">
-                <button type="button" className="mm-node" onClick={() => setTab('negocios')}>
-                  <div className="mm-node-head"><Wallet size={15} /> <strong>4. Financeiro & Pedidos</strong></div>
-                  <ul>
-                    <li><span>Total gasto:</span> <b className="mono">{brl(revenue)}</b></li>
-                    <li><span>Pedidos:</span> <b className="mono">{liveOrders.length}</b></li>
-                    <li><span>Ticket médio:</span> <b className="mono">{ticket > 0 ? brl(ticket) : '—'}</b></li>
-                    <li><span>Pagamento:</span> <b>{d.paymentPref || 'Pix / padrão'}</b></li>
-                  </ul>
-                </button>
-
-                <button type="button" className="mm-node" onClick={() => setTab('negocios')}>
-                  <div className="mm-node-head"><FileText size={15} /> <strong>5. Propostas, Contratos & Avisos</strong></div>
-                  <ul>
-                    <li><span>Documentos A4:</span> <b className="mono">{proposals.length}</b></li>
-                    <li><span>Em aberto:</span> <b className="mono">{brl(pipelineVal)}</b></li>
-                    <li><span>Último doc:</span> <b>{proposals[0]?.title || 'Nenhum gerado'}</b></li>
-                    <li><span>Orçamento:</span> <b>{d.budget || (Number(c.deal_value) > 0 ? brl(Number(c.deal_value)) : '—')}</b></li>
-                  </ul>
-                </button>
-
                 <button type="button" className="mm-node" onClick={() => setTab('interacoes')}>
-                  <div className="mm-node-head"><Calendar size={15} /> <strong>6. Conversas & Agenda</strong></div>
+                  <div className="mm-node-head"><Calendar size={15} /> <strong>Contato</strong></div>
                   <ul>
                     <li><span>Mensagens:</span> <b className="mono">{messages.length}</b></li>
                     <li><span>Reuniões:</span> <b className="mono">{meetings.length}</b></li>
@@ -608,34 +635,13 @@ export function CustomerSheet360({
                     <li><span>Tags:</span> <b>{tags.length ? tags.slice(0, 3).map((t) => `#${t}`).join(' ') : 'Sem tags'}</b></li>
                   </ul>
                 </button>
-              </div>
-            </div>
           </section>
 
-          {/* Linha do tempo + Checklist + Anotações */}
-          <div className="cli360-split-2">
-            <section className="trk-panel">
-              <div className="cli360-section-head">
-                <div>
-                  <h3>Linha do Tempo Unificada</h3>
-                  <p>Origem, pedidos, propostas, reuniões e interações em ordem cronológica.</p>
-                </div>
-              </div>
-              <ol className="cli-d-timeline">
-                {timeline.map((ev, i) => (
-                  <li key={i}>
-                    <i />
-                    <div>
-                      <strong>{ev.label}</strong>
-                      {ev.sub && <span>{cleanClientText(ev.sub)}</span>}
-                    </div>
-                    <time className="mono">
-                      <CalendarClock size={11} /> {new Date(ev.at).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '')}
-                    </time>
-                  </li>
-                ))}
-              </ol>
-            </section>
+          <CabineCliente clienteId={c.id} parte="operacao" abrirConversa={() => openChat(c.id)} onClienteMudou={() => Promise.all([reload(), load360()])} />
+
+          {/* Próximas ações e anotações */}
+          <div className="cli360-split-1">
+
 
             <section className="trk-panel">
               <div className="cli360-section-head">
@@ -688,6 +694,7 @@ export function CustomerSheet360({
 
       {/* === ABA 2: FICHA COMPLETA (TODOS OS DADOS DO CLIENTE) === */}
       {tab === 'dados' && (
+        <>
         <section className="trk-panel">
           <div className="cli360-section-head">
             <div>
@@ -805,7 +812,11 @@ export function CustomerSheet360({
               <label className="trk-field"><span>Cargo / Decisor</span><input className="input" value={form.decisionMaker} onChange={(e) => setForm({ ...form, decisionMaker: e.target.value })} placeholder="Ex.: Sócio-diretor" /></label>
               <label className="trk-field"><span>Cidade</span><input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></label>
               <label className="trk-field"><span>UF / Estado</span><input className="input" maxLength={2} value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value.toUpperCase() })} placeholder="SP" /></label>
-              <label className="trk-field"><span>CEP</span><input className="input mono" value={form.cep} onChange={(e) => setForm({ ...form, cep: e.target.value })} /></label>
+              <label className="trk-field">
+                <span>CEP</span>
+                <input className="input mono" inputMode="numeric" autoComplete="postal-code" placeholder="00000-000" value={form.cep} onChange={(e) => mudarCep(e.target.value)} />
+                {cepStatus && <small className={`cli360-cep-status ${cepStatus.tipo}`} aria-live="polite">{cepStatus.texto}</small>}
+              </label>
               <label className="trk-field span-2"><span>Endereço completo</span><input className="input" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} /></label>
               <label className="trk-field"><span>Nicho / Segmento</span><input className="input" value={form.segment || form.niche} onChange={(e) => setForm({ ...form, segment: e.target.value, niche: e.target.value })} /></label>
               <label className="trk-field"><span>CNAE / Atividade</span><input className="input" value={form.cnae} onChange={(e) => setForm({ ...form, cnae: e.target.value })} /></label>
@@ -826,10 +837,14 @@ export function CustomerSheet360({
             </div>
           )}
         </section>
+          <CamposProprios entidade="cliente" id={c.id} />
+        </>
       )}
 
       {/* === ABA 3: PEDIDOS & DOCUMENTOS A4 === */}
       {tab === 'negocios' && (
+        <>
+          <CabineCliente clienteId={c.id} parte="negocios" onClienteMudou={() => Promise.all([reload(), load360()])} />
         <div className="cli360-split-2">
           <section className="trk-panel">
             <div className="cli360-section-head">
@@ -891,9 +906,41 @@ export function CustomerSheet360({
             )}
           </section>
         </div>
+        </>
       )}
 
       {/* === ABA 4: CONVERSAS & AGENDA === */}
+      {tab === 'historico' && (
+        <div className="cli360-historico">
+          <LinhaDoTempoCliente clienteId={c.id} />
+          <details className="cli360-atividade">
+            <summary>Atividade: pedidos, propostas, reuniões e conversas</summary>
+            <section className="trk-panel">
+              <div className="cli360-section-head">
+                <div>
+                  <h3>Linha do Tempo Unificada</h3>
+                  <p>Origem, pedidos, propostas, reuniões e interações em ordem cronológica.</p>
+                </div>
+              </div>
+              <ol className="cli-d-timeline">
+                {timeline.map((ev, i) => (
+                  <li key={i}>
+                    <i />
+                    <div>
+                      <strong>{ev.label}</strong>
+                      {ev.sub && <span>{cleanClientText(ev.sub)}</span>}
+                    </div>
+                    <time className="mono">
+                      <CalendarClock size={11} /> {new Date(ev.at).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '')}
+                    </time>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          </details>
+        </div>
+      )}
+
       {tab === 'interacoes' && (
         <div className="cli360-split-2">
           <section className="trk-panel">

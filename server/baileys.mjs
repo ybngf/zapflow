@@ -1,355 +1,78 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import makeWASocket, { DisconnectReason, useMultiFileAuthState, fetchLatestBaileysVersion, downloadMediaMessage } from '@whiskeysockets/baileys';
-import pino from 'pino';
-import QRCode from 'qrcode';
-import { handleInboundMessage, recordOutgoingFromPhone } from './inbound.mjs';
-import { transcribeAudio } from './transcribe.mjs';
-import { db } from './db.mjs';
+// Compatibilidade: as funções de sempre do WhatsApp, agora por cima dos números
+// da unidade (wa-numeros.mjs). Quem chamava sendWhatsAppText(telefone, texto)
+// continua chamando igual: a mensagem sai pelo número da conversa, ou pelo
+// número padrão da unidade.
+import { unidadeAtualId } from './db.mjs';
+import { baixarMidiaRecebida, mensagemDaMidia } from './midia-recebida.mjs';
+import {
+  criarNumero,
+  enviarAudio,
+  enviarTexto,
+  formatarNumero,
+  iniciarNumero,
+  listarNumeros,
+  numeroDoTelefone,
+  numeroPadrao,
+  pararNumero,
+  retomarNumerosDaUnidade,
+  temSessao,
+} from './wa-numeros.mjs';
 
-// Conversa @lid sem o número real (senderPn): o contato fica com os dígitos do LID e a resposta
-// tem que ir para o JID @lid, não para "<dígitos>@s.whatsapp.net" (que é outro número ou nenhum).
-db.exec('CREATE TABLE IF NOT EXISTS wa_jids (phone TEXT PRIMARY KEY, jid TEXT NOT NULL, updated_at TEXT NOT NULL)');
-
-export function rememberJid(phone, jid) {
-  db.prepare('INSERT INTO wa_jids (phone, jid, updated_at) VALUES (?, ?, ?) ON CONFLICT(phone) DO UPDATE SET jid = excluded.jid, updated_at = excluded.updated_at').run(
-    phone,
-    jid,
-    new Date().toISOString()
-  );
-}
-
-export function jidForPhone(phone) {
-  const clean = String(phone || '').replace(/\D/g, '');
-  return db.prepare('SELECT jid FROM wa_jids WHERE phone = ?').get(clean)?.jid || `${clean}@s.whatsapp.net`;
-}
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const AUTH_DIR = path.resolve(__dirname, '..', 'data', 'baileys-auth');
-const MEDIA_DIR = path.resolve(__dirname, '..', 'data', 'media'); // servido em /api/media
-
-const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
-const EXT = { 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+export { createSendQueue } from './wa-fila.mjs';
+export { jidForPhone, rememberJid } from './wa-numeros.mjs';
+export { safeMediaExt } from './midia-recebida.mjs';
 
 /**
- * Áudio, imagem e documento recebidos: salva o arquivo e devolve o texto e o meta da mensagem.
- * Áudio é transcrito se houver provedor em Conexões → Transcrição. Devolve null se não for mídia.
+ * Mídia recebida por QR, do jeito que entra na conversa: baixa conferida e vira texto + meta.
+ * No servidor de verdade isso roda dentro do processo de cada número (wa-worker.mjs);
+ * aqui fica exposto para os testes de segurança chamarem com um download de mentira.
  */
-async function readIncomingMedia(m) {
-  const msg = m.message;
-  const doc = msg.documentMessage || msg.documentWithCaptionMessage?.message?.documentMessage;
-  const kind = msg.audioMessage ? 'audio' : msg.imageMessage ? 'image' : doc ? 'document' : null;
-  if (!kind) return null;
-  const part = msg.audioMessage || msg.imageMessage || doc;
-  const mimetype = String(part.mimetype || '');
-  // Arquivo grande demais não é baixado (vai inteiro para a memória): fica o aviso na conversa.
-  const size = Number(part.fileLength?.toString?.() ?? part.fileLength ?? 0);
-  if (size > MAX_MEDIA_BYTES) {
-    const mb = Math.round(size / 1048576);
-    return { text: `📎 ${part.fileName || 'Arquivo'} (${mb} MB): grande demais, veja no celular`, hasText: false, meta: {} };
-  }
-  const buffer = await downloadMediaMessage(m, 'buffer', {});
-  fs.mkdirSync(MEDIA_DIR, { recursive: true });
-  const file = `wa_${String(m.key.id).replace(/[^\w-]/g, '')}.${EXT[mimetype.split(';')[0]] || 'bin'}`;
-  fs.writeFileSync(path.join(MEDIA_DIR, file), buffer);
-  const url = `/api/media/${file}`;
-  const caption = String(part.caption || '').trim();
-
-  if (kind === 'audio') {
-    let transcription = null;
-    try {
-      transcription = await transcribeAudio(buffer, mimetype);
-    } catch (err) {
-      console.error('[baileys] falha ao transcrever áudio:', err?.message || err);
-    }
-    return { text: transcription || '🎤 Áudio recebido (sem transcrição)', hasText: Boolean(transcription), meta: { audioUrl: url, transcription } };
-  }
-  if (kind === 'image') return { text: caption || '📷 Imagem recebida', hasText: Boolean(caption), meta: { imageUrl: url, caption } };
-  return { text: caption || `📄 ${part.fileName || 'Documento recebido'}`, hasText: Boolean(caption), meta: { fileUrl: url, fileName: part.fileName || '' } };
+export async function readIncomingMedia(m, { download, mediaDir }) {
+  const md = await baixarMidiaRecebida(m, { download, mediaDir });
+  return md ? mensagemDaMidia(md) : null;
 }
 
-let sock = null;
-let status = 'disconnected'; // 'disconnected' | 'connecting' | 'qr' | 'connected'
-let qrDataUrl = null;
-let connectedUser = null;
-let lastError = null;
-let reconnectTries = 0;
-let manualStop = false;
+const desconectado = (lastError = null) => ({ status: 'disconnected', qrDataUrl: null, connectedUser: null, lastError });
 
-// Fila de envio: o WhatsApp bane número que dispara várias mensagens no mesmo segundo, sem
-// "digitando...". Aqui sai uma mensagem por vez, com "digitando..." proporcional ao texto e
-// um intervalo variável entre uma e outra.
-const SEND_GAP_MS = 1200; // intervalo mínimo entre duas mensagens
-const SEND_GAP_JITTER_MS = 800; // + até isso, aleatório
-const TYPING_MS_PER_CHAR = 35;
-const TYPING_MAX_MS = 4000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** Executa as tarefas uma de cada vez, esperando gap() depois de cada uma. Uma falha não trava a fila. */
-export function createSendQueue(gap = () => SEND_GAP_MS + Math.random() * SEND_GAP_JITTER_MS) {
-  let tail = Promise.resolve();
-  return (task) => {
-    const run = tail.then(task);
-    tail = run.catch(() => {}).then(() => sleep(gap()));
-    return run;
-  };
-}
-// Uma fila por conversa: mensagens para o mesmo contato saem uma de cada vez, mas um cliente
-// não espera a fila de outro.
-const queues = new Map();
-function enqueueSend(jid, task) {
-  if (!queues.has(jid)) {
-    if (queues.size > 500) queues.delete(queues.keys().next().value);
-    queues.set(jid, createSendQueue());
-  }
-  return queues.get(jid)(task);
-}
-
-// Ids das mensagens que o próprio ZapFlow enviou: elas voltam no messages.upsert como fromMe
-// e não podem ser salvas de novo como "enviadas pelo celular". (Depois de reiniciar, o waId
-// gravado na mensagem cobre o mesmo caso.)
-const sentByZapFlow = new Set();
-function rememberSent(result) {
-  const id = result?.key?.id;
-  if (!id) return;
-  sentByZapFlow.add(id);
-  if (sentByZapFlow.size > 1000) sentByZapFlow.delete(sentByZapFlow.values().next().value);
-}
-
-/**
- * textLength < 0: sem simular digitação (mensagem escrita por uma pessoa).
- * presence 'recording' mostra "gravando áudio..." em vez de "digitando...".
- */
-function humanSend(jid, content, textLength = 0, presence = 'composing') {
-  return enqueueSend(jid, async () => {
-    if (!sock || status !== 'connected') throw new Error('WhatsApp não conectado (salvo na inbox local).');
-    if (textLength >= 0) {
-      try {
-        await sock.sendPresenceUpdate(presence, jid);
-      } catch {}
-      await sleep(Math.min(TYPING_MAX_MS, 500 + textLength * TYPING_MS_PER_CHAR));
-      try {
-        await sock.sendPresenceUpdate('paused', jid);
-      } catch {}
-    }
-    return sock.sendMessage(jid, content);
-  });
-}
-
+/** Status do número padrão da unidade, no formato antigo. */
 export function getWhatsAppStatus() {
-  return {
-    status,
-    qrDataUrl,
-    connectedUser,
-    lastError,
-  };
+  const n = numeroPadrao();
+  if (!n) return desconectado();
+  const f = formatarNumero(n);
+  return { status: f.status, qrDataUrl: f.qrDataUrl, connectedUser: f.usuario || (f.status === 'connected' ? { id: f.telefone || '', name: f.nome } : null), lastError: f.erro };
 }
 
-export async function connectWhatsApp() {
-  if (status === 'connecting' || status === 'connected') {
-    return getWhatsAppStatus();
-  }
-  fs.mkdirSync(AUTH_DIR, { recursive: true });
-  manualStop = false;
-  status = 'connecting';
-  qrDataUrl = null;
-  lastError = null;
-
-  try {
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    let version;
-    try {
-      const latest = await fetchLatestBaileysVersion();
-      version = latest.version;
-    } catch {
-      version = undefined;
-    }
-
-    sock = makeWASocket({
-      version,
-      auth: state,
-      printQRInTerminal: false,
-      logger: pino({ level: 'silent' }),
-      browser: ['ZapFlow OS', 'Chrome', '1.0.0'],
-      syncFullHistory: false,
-    });
-
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('connection.update', async (update) => {
-      const { connection, lastDisconnect, qr } = update;
-      if (qr) {
-        status = 'qr';
-        try {
-          qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 1 });
-        } catch (err) {
-          lastError = err.message;
-        }
-      }
-      if (connection === 'open') {
-        status = 'connected';
-        reconnectTries = 0;
-        qrDataUrl = null;
-        lastError = null;
-        connectedUser = {
-          id: sock?.user?.id || '',
-          name: sock?.user?.name || 'WhatsApp Conectado',
-        };
-      }
-      if (connection === 'close') {
-        const code = lastDisconnect?.error?.output?.statusCode;
-        const shouldReconnect = code !== DisconnectReason.loggedOut;
-        status = 'disconnected';
-        qrDataUrl = null;
-        connectedUser = null;
-        sock = null;
-        if (code === DisconnectReason.loggedOut) {
-          lastError = 'Sessão desconectada no celular. Clique em Conectar para gerar novo QR.';
-        } else if (shouldReconnect && !manualStop) {
-          // 515 (restartRequired) é normal logo depois de ler o QR: reconecta sozinho.
-          lastError = code === DisconnectReason.restartRequired ? null : `Conexão interrompida (código ${code || 'desconhecido'}). Reconectando…`;
-          reconnectTries += 1;
-          const wait = Math.min(30_000, 1000 * 2 ** Math.min(reconnectTries, 5));
-          setTimeout(() => connectWhatsApp().catch(() => {}), code === DisconnectReason.restartRequired ? 500 : wait);
-        }
-      }
-    });
-
-    sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify' && type !== 'append') return;
-      for (const m of messages) {
-        if (!m.message) continue;
-        const remoteJid = m.key.remoteJid || '';
-        if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') continue;
-
-        // Resposta digitada no celular (ou no WhatsApp Web) pelo atendente: entra na conversa como "human".
-        // Só para quem já é contato do CRM: conversa pessoal do número não vira lead.
-        if (m.key.fromMe) {
-          const outText = m.message.conversation || m.message.extendedTextMessage?.text || '';
-          if (!outText.trim() || sentByZapFlow.has(m.key.id)) continue;
-          // Em conversa @lid o número do cliente não vem na chave: usa o que já foi visto nas mensagens dele.
-          const phone = remoteJid.endsWith('@lid')
-            ? db.prepare('SELECT phone FROM wa_jids WHERE jid = ?').get(remoteJid)?.phone
-            : remoteJid.replace(/[:@].+$/, '');
-          if (!phone) continue;
-          try {
-            recordOutgoingFromPhone({ phone, text: outText, waId: m.key.id });
-          } catch (err) {
-            console.error('[baileys] erro ao salvar mensagem enviada pelo celular:', err?.message || err);
-          }
-          continue;
-        }
-        if (type !== 'notify') continue;
-
-        let body = m.message.conversation || m.message.extendedTextMessage?.text || '';
-        let meta = {};
-        let skipAutomation = false;
-        if (!body.trim()) {
-          // Antes, áudio, imagem sem legenda e documento eram descartados sem deixar rastro.
-          let media = null;
-          try {
-            media = await readIncomingMedia(m);
-          } catch (err) {
-            console.error('[baileys] falha ao baixar mídia recebida:', err?.message || err);
-            media = { text: '📎 Mídia recebida (não foi possível baixar)', hasText: false, meta: {} };
-          }
-          if (!media) continue;
-          body = media.text;
-          meta = media.meta;
-          skipAutomation = !media.hasText; // sem texto não há o que a IA/regras responderem: fica para o atendente
-        }
-
-        // Contas novas chegam como @lid: o número real vem em senderPn.
-        const pnJid = remoteJid.endsWith('@lid') ? m.key.senderPn || remoteJid : remoteJid;
-        const phone = pnJid.replace(/[:@].+$/, '');
-        if (pnJid.endsWith('@lid')) rememberJid(phone, remoteJid);
-        try {
-          await handleInboundMessage({
-            phone,
-            name: m.pushName,
-            text: body,
-            waId: m.key.id,
-            meta,
-            skipAutomation,
-            send: async (text) => {
-              if (!sock || status !== 'connected') return { sent: false, reason: 'WhatsApp não conectado (salvo na inbox local).' };
-              const sent = await humanSend(remoteJid, { text }, text.length);
-              rememberSent(sent);
-              return { sent: true, waId: sent?.key?.id || null };
-            },
-          });
-        } catch (err) {
-          console.error('[baileys] erro ao processar mensagem:', err?.message || err);
-        }
-      }
-    });
-  } catch (err) {
-    status = 'disconnected';
-    lastError = err.message;
-  }
-
-  return getWhatsAppStatus();
-}
-
-// Ao subir o servidor: se há sessão do QR salva, reconecta sem precisar clicar em "Conectar".
 export function hasSavedSession() {
-  return fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
+  return listarNumeros().some((n) => n.provedor === 'baileys' && temSessao(unidadeAtualId(), n.id));
 }
 
 export async function resumeSavedSession() {
-  if (!hasSavedSession()) return getWhatsAppStatus();
-  return connectWhatsApp();
-}
-
-export async function disconnectWhatsApp(wipeSession = false) {
-  manualStop = true;
-  try {
-    if (sock) {
-      await sock.logout().catch(() => {});
-      sock.end(undefined);
-    }
-  } catch {}
-  sock = null;
-  status = 'disconnected';
-  qrDataUrl = null;
-  connectedUser = null;
-  if (wipeSession && fs.existsSync(AUTH_DIR)) {
-    fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-  }
+  retomarNumerosDaUnidade(unidadeAtualId());
   return getWhatsAppStatus();
 }
 
-/** @param {{ typing?: boolean }} [opts] typing=false: mensagem escrita por uma pessoa, sai sem simular digitação. */
-export async function sendWhatsAppText(phone, text, { typing = true } = {}) {
-  const clean = String(phone || '').replace(/\D/g, '');
-  if (!sock || status !== 'connected') {
-    return { sentViaWhatsApp: false, reason: 'WhatsApp não conectado (salvo na inbox local).' };
-  }
-  try {
-    const sent = await humanSend(jidForPhone(clean), { text }, typing ? String(text).length : -1);
-    rememberSent(sent);
-    return { sentViaWhatsApp: true, waId: sent?.key?.id || null };
-  } catch (err) {
-    return { sentViaWhatsApp: false, reason: err.message };
-  }
+/** Botão "Conectar" antigo: conecta o número padrão por QR (cria um, se a unidade ainda não tem). */
+export async function connectWhatsApp() {
+  let n = numeroPadrao();
+  if (!n) n = criarNumero({ nome: 'WhatsApp', cor: '#16a34a', provedor: 'baileys' }).numero;
+  if (n.provedor !== 'baileys') return { ...getWhatsAppStatus(), lastError: `O número padrão "${n.nome}" não usa QR. Gerencie em Conexões → WhatsApp.` };
+  iniciarNumero(unidadeAtualId(), n.id);
+  return getWhatsAppStatus();
 }
 
-export async function sendWhatsAppAudio(phone, filePath) {
-  const clean = String(phone || '').replace(/\D/g, '');
-  if (!sock || status !== 'connected') {
-    return { sentViaWhatsApp: false, reason: 'WhatsApp não conectado (áudio salvo na conversa local).' };
-  }
-  try {
-    const buf = fs.readFileSync(filePath);
-    const sent = await humanSend(jidForPhone(clean), {
-      audio: buf,
-      mimetype: 'audio/mpeg',
-      ptt: true,
-    }, 40, 'recording');
-    rememberSent(sent);
-    return { sentViaWhatsApp: true, waId: sent?.key?.id || null };
-  } catch (err) {
-    return { sentViaWhatsApp: false, reason: err.message };
-  }
+export async function disconnectWhatsApp(wipeSession = false) {
+  const n = numeroPadrao();
+  if (n?.provedor === 'baileys') await pararNumero(unidadeAtualId(), n.id, { apagarSessao: wipeSession });
+  return getWhatsAppStatus();
+}
+
+/** @param {{ typing?: boolean, numeroId?: string }} [opts] typing=false: escrita por uma pessoa, sai sem simular digitação. */
+export async function sendWhatsAppText(phone, text, { typing = true, numeroId = null } = {}) {
+  const r = await enviarTexto(numeroDoTelefone(phone, numeroId), phone, text, { typing });
+  return { sentViaWhatsApp: Boolean(r.sent), waId: r.waId || null, reason: r.reason, numeroId: r.numeroId || null };
+}
+
+export async function sendWhatsAppAudio(phone, filePath, { numeroId = null } = {}) {
+  const r = await enviarAudio(numeroDoTelefone(phone, numeroId), phone, filePath);
+  return { sentViaWhatsApp: Boolean(r.sent), waId: r.waId || null, reason: r.reason, numeroId: r.numeroId || null };
 }

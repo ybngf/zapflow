@@ -1,7 +1,7 @@
 // Entrada única de mensagens do WhatsApp (Baileys/QR e API oficial/webhook).
 // Salva o contato e a mensagem, roda a resposta automática por regras
 // (palavra-chave, boas-vindas, fora do horário) e, se nada bater, a IA.
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, unidadeAtualId, naUnidade } from './db.mjs';
 import { processIncomingMessage } from './ai.mjs';
 
 const FUSO = 'America/Sao_Paulo';
@@ -155,7 +155,7 @@ function recordSendResult(messageId, result) {
  * Só para contato que já existe: conversa pessoal do número não vira lead.
  * @param {{ phone: string, text: string, waId?: string }} input
  */
-export function recordOutgoingFromPhone({ phone, text, waId }) {
+export function recordOutgoingFromPhone({ phone, text, waId, numeroId = null }) {
   const clean = String(phone || '').replace(/\D/g, '');
   const body = String(text || '').trim();
   if (!clean || !body) return null;
@@ -168,7 +168,7 @@ export function recordOutgoingFromPhone({ phone, text, waId }) {
   const id = uid('msg');
   db.prepare(
     "INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, 'human', 'Celular', ?, ?, ?)"
-  ).run(id, contact.id, body, JSON.stringify({ waId: waId || null, fromPhone: true, sent: true }), now);
+  ).run(id, contact.id, body, JSON.stringify({ waId: waId || null, fromPhone: true, sent: true, ...(numeroId ? { numeroId } : {}) }), now);
   db.prepare('UPDATE contacts SET last_message_at = ? WHERE id = ?').run(now, contact.id);
   pauseAutomation(contact.id);
   return { contactId: contact.id, messageId: id };
@@ -222,10 +222,11 @@ function pendingClientText(contactId) {
 }
 
 function scheduleAiReply(contactId, text, send, waitMs) {
-  const ticket = (aiTurn.get(contactId) || 0) + 1;
-  aiTurn.set(contactId, ticket);
+  const chaveTurno = `${unidadeAtualId()}:${contactId}`; // ids se repetem entre unidades
+  const ticket = (aiTurn.get(chaveTurno) || 0) + 1;
+  aiTurn.set(chaveTurno, ticket);
   setTimeout(async () => {
-    if (aiTurn.get(contactId) !== ticket) return; // chegou mensagem mais nova: ela responde
+    if (aiTurn.get(chaveTurno) !== ticket) return; // chegou mensagem mais nova: ela responde
     try {
       await replyWithAi(contactId, text, send);
     } catch (err) {
@@ -234,10 +235,33 @@ function scheduleAiReply(contactId, text, send, waitMs) {
   }, waitMs);
 }
 
+// Respostas que o sistema pediu ao cliente (APROVO / AJUSTE, ACEITO / RECUSO, nota de 0 a 10).
+// Cada intérprete devolve null (não é com ele) ou { tipo, resposta } (tratou; resposta = confirmação ao cliente).
+const interpretes = [];
+export function aoResponderAoSistema(fn) {
+  interpretes.push(fn);
+}
+
+// Quem quer saber que chegou mensagem de cliente (ex.: a distribuição automática do atendimento).
+const aoChegar = [];
+export function aoChegarMensagemDeCliente(fn) {
+  aoChegar.push(fn);
+}
+
 /**
  * @param {{ phone: string, name?: string, text: string, waId?: string, send: (text: string) => Promise<any>, meta?: object, skipAutomation?: boolean }} input
  */
-export async function handleInboundMessage({ phone, name, text, waId, send, meta = {}, skipAutomation = false }) {
+function encaminharTransferidos() {
+  try {
+    return Boolean(lerAjusteTransferencia('transferencia.encaminhar_mensagens'));
+  } catch {
+    return true;
+  }
+}
+let lerAjusteTransferencia = () => true;
+import('./ajustes.mjs').then((m) => (lerAjusteTransferencia = m.lerAjuste)).catch(() => {});
+
+export async function handleInboundMessage({ phone, name, text, waId, send, meta = {}, skipAutomation = false, numeroId = null, respostaAutomatica = true, saltos = 0 }) {
   const clean = String(phone || '').replace(/\D/g, '');
   const body = String(text || '').trim();
   if (!clean || !body) return null;
@@ -249,6 +273,22 @@ export async function handleInboundMessage({ phone, name, text, waId, send, meta
   const now = new Date().toISOString();
 
   let contact = db.prepare('SELECT * FROM contacts WHERE phone = ?').get(clean);
+  // Cliente transferido para outra unidade: a conversa nova vai para lá (V2). Aqui fica só o registro.
+  if (contact?.transferido_para && saltos < 3 && encaminharTransferidos()) {
+    const { idsDasUnidadesAtivas } = await import('./rede.mjs');
+    if (idsDasUnidadesAtivas().includes(contact.transferido_para)) {
+      db.prepare(
+        "INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, 'client', NULL, ?, ?, ?)"
+      ).run(uid('msg'), contact.id, body, JSON.stringify({ ...(waId ? { waId } : {}), ...meta, encaminhadaPara: contact.transferido_para_nome }), now);
+      db.prepare('UPDATE contacts SET last_message_at = ? WHERE id = ?').run(now, contact.id);
+      const destino = contact.transferido_para;
+      const deOnde = unidadeAtualId();
+      const r = await naUnidade(destino, () =>
+        handleInboundMessage({ phone: clean, name, text: body, waId: null, send, meta: { ...meta, ...(waId ? { waIdOrigem: waId } : {}), veioPelaUnidade: deOnde }, skipAutomation, numeroId: null, respostaAutomatica, saltos: saltos + 1 })
+      );
+      return { ...(r || {}), encaminhada: destino };
+    }
+  }
   const isNew = !contact;
   if (!contact) {
     const cid = uid('cnt');
@@ -258,11 +298,55 @@ export async function handleInboundMessage({ phone, name, text, waId, send, meta
     contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(cid);
   } else {
     db.prepare('UPDATE contacts SET last_message_at = ? WHERE id = ?').run(now, contact.id);
+    // Lead criado por um site sem assinatura: o nome foi digitado por qualquer um. Quando a
+    // pessoa escreve de verdade, vale o nome do WhatsApp dela (e a resposta não usa o outro).
+    let dossie = {};
+    try {
+      dossie = JSON.parse(contact.dossier_json || '{}') || {};
+    } catch {}
+    if (dossie.nomeNaoConferido) {
+      const { nomeNaoConferido: _x, ...resto } = dossie;
+      const nomeReal = String(name || '').trim().slice(0, 80) || `Lead ${clean.slice(-4)}`;
+      db.prepare('UPDATE contacts SET name = ?, dossier_json = ? WHERE id = ?').run(nomeReal, JSON.stringify(resto), contact.id);
+      contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contact.id);
+    }
   }
+  // A conversa fica no número por onde o cliente escreveu: a resposta sai por ele.
+  if (numeroId) db.prepare('UPDATE contacts SET wa_numero_id = ? WHERE id = ?').run(numeroId, contact.id);
 
   db.prepare(
     "INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, 'client', NULL, ?, ?, ?)"
-  ).run(uid('msg'), contact.id, body, JSON.stringify({ ...(waId ? { waId } : {}), ...meta }), now);
+  ).run(uid('msg'), contact.id, body, JSON.stringify({ ...(waId ? { waId } : {}), ...(numeroId ? { numeroId } : {}), ...meta }), now);
+  for (const fn of aoChegar) {
+    try {
+      fn(contact.id);
+    } catch (err) {
+      console.error('[inbound] aviso de mensagem nova:', err?.message || err);
+    }
+  }
+
+  // O cliente respondeu algo que o sistema perguntou (aprovação, aceite, nota): registra antes de qualquer automação.
+  // Vale mesmo com um atendente na conversa: é a decisão do cliente, não uma conversa.
+  for (const fn of interpretes) {
+    let r = null;
+    try {
+      r = await fn({ contactId: contact.id, texto: body });
+    } catch (err) {
+      console.error('[inbound] resposta do cliente:', err?.message || err);
+    }
+    if (!r) continue;
+    if (r.resposta && respostaAutomatica && !skipAutomation) {
+      const mid = uid('msg');
+      db.prepare("INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, 'ai', 'ZapFlow', ?, ?, ?)").run(
+        mid, contact.id, r.resposta, JSON.stringify({ automatica: true, resposta: r.tipo }), new Date().toISOString()
+      );
+      recordSendResult(mid, await sendSafely(send, r.resposta));
+    }
+    return { contactId: contact.id, respostaAoSistema: r.tipo };
+  }
+
+  // Número com a resposta automática desligada: só atendente responde.
+  if (!respostaAutomatica) return { contactId: contact.id, skipped: true, manual: true };
 
   // Mídia sem texto (áudio sem transcrição, foto sem legenda): fica salva para o atendente, sem resposta automática.
   if (skipAutomation) return { contactId: contact.id, skipped: true };
@@ -270,9 +354,9 @@ export async function handleInboundMessage({ phone, name, text, waId, send, meta
   // Conversa com um atendente: a mensagem fica salva, mas nada responde por cima dele.
   if (isAutomationPaused(contact)) return { contactId: contact.id, paused: true };
 
-  const rule = pickRuleReply({ text: body, name: contact.name, isNew, lastAutoAt: lastAuto.get(contact.id) });
+  const rule = pickRuleReply({ text: body, name: contact.name, isNew, lastAutoAt: lastAuto.get(`${unidadeAtualId()}:${contact.id}`) });
   if (rule) {
-    if (rule.kind === 'fora-do-horario') lastAuto.set(contact.id, Date.now());
+    if (rule.kind === 'fora-do-horario') lastAuto.set(`${unidadeAtualId()}:${contact.id}`, Date.now());
     const ruleMsgId = uid('msg');
     db.prepare(
       "INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, 'ai', 'Resposta automática', ?, ?, ?)"

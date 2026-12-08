@@ -24,6 +24,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { QuandoVendido } from './QuandoVendido';
 import type { BootstrapData } from '../types';
 import { LiquidWave, SegmentBlocks } from './BentoWidgets';
 import { emitZapFlowSync, subscribeZapFlowSync } from '../lib/liveSync';
@@ -110,6 +111,8 @@ export function CatalogModule({ bootstrapData, reloadBootstrap, toast, openPropo
 
   // Seleção & edição
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  // Item do catálogo da empresa: nome, categoria e descrição travados aqui.
+  const daEmpresa = Boolean(editingProductId && (ov?.products || []).find((p: any) => p.id === editingProductId)?.catalogo_id);
   const [selectedProduct, setSelectedProduct] = useState<any>(null);
   const [showAdvancedForm, setShowAdvancedForm] = useState(false);
 
@@ -1230,6 +1233,35 @@ export function CatalogModule({ bootstrapData, reloadBootstrap, toast, openPropo
             </div>
 
             <form className="proposal-fields" onSubmit={handleSaveProduct}>
+              {(() => {
+                // Item do catálogo da empresa: nome, categoria e descrição vêm da Central.
+                const v = editingProductId ? (ov?.products || []).find((p: any) => p.id === editingProductId) : null;
+                if (!v?.catalogo_id) return null;
+                return (
+                  <div className="cat-da-empresa" role="note">
+                    <strong>Item do catálogo da empresa</strong>
+                    <span>
+                      Nome, categoria e descrição mudam na Central. {Number(v.preco_proprio) === 1 ? 'Esta unidade usa um preço próprio.' : 'O preço é o da empresa; se a empresa liberar, dá para pôr o desta unidade.'}
+                    </span>
+                    {Number(v.preco_proprio) === 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-quieto"
+                        onClick={async () => {
+                          const r = await fetch(`/api/catalog/v3/products/${v.id}/preco-da-empresa`, { method: 'POST' });
+                          const out = await r.json().catch(() => ({}));
+                          if (!r.ok) return toast(out.error || 'Não deu para voltar ao preço da empresa.');
+                          setProdForm((f) => ({ ...f, price: String(out.preco) }));
+                          toast('Voltou ao preço da empresa.');
+                          await loadAll(true);
+                        }}
+                      >
+                        Voltar ao preço da empresa
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="sys-form-grid">
                 <label>
                   Tipo do item
@@ -1266,13 +1298,13 @@ export function CatalogModule({ bootstrapData, reloadBootstrap, toast, openPropo
 
               <label>
                 Nome do item
-                <input required value={prodForm.name} onChange={(e) => setProdForm({ ...prodForm, name: e.target.value })} placeholder="Ex.: Saco de Esterco 20kg, Consultoria, Hambúrguer Artesanal..." />
+                <input required disabled={daEmpresa} value={prodForm.name} onChange={(e) => setProdForm({ ...prodForm, name: e.target.value })} placeholder="Ex.: Saco de Esterco 20kg, Consultoria, Hambúrguer Artesanal..." />
               </label>
 
               <div className="sys-form-grid">
                 <label>
                   Categoria
-                  <select value={prodForm.category} onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}>
+                  <select disabled={daEmpresa} value={prodForm.category} onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}>
                     {categories.map((c) => (
                       <option key={c.id} value={c.name}>{c.name}</option>
                     ))}
@@ -1282,6 +1314,7 @@ export function CatalogModule({ bootstrapData, reloadBootstrap, toast, openPropo
                 <label>
                   Ou criar nova categoria agora
                   <input
+                    disabled={daEmpresa}
                     value={prodForm.newCategoryInline}
                     onChange={(e) => setProdForm({ ...prodForm, newCategoryInline: e.target.value })}
                     placeholder="Ex.: Adubos, Combos, Planos..."
@@ -1433,9 +1466,11 @@ export function CatalogModule({ bootstrapData, reloadBootstrap, toast, openPropo
                 </div>
               )}
 
+              {editingProductId && <QuandoVendido productId={editingProductId} />}
+
               <label>
                 Descrição comercial (usada pelos agentes no WhatsApp)
-                <textarea rows={2} value={prodForm.description} onChange={(e) => setProdForm({ ...prodForm, description: e.target.value })} placeholder="Para qual perfil de cliente este item encaixa..." />
+                <textarea rows={2} disabled={daEmpresa} value={prodForm.description} onChange={(e) => setProdForm({ ...prodForm, description: e.target.value })} placeholder="Para qual perfil de cliente este item encaixa..." />
               </label>
 
               <button type="button" className="btn btn-quieto" onClick={() => setShowAdvancedForm((v) => !v)}>

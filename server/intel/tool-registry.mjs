@@ -1582,6 +1582,11 @@ export async function runTool(name, args = {}, { allowSensitive = false } = {}) 
   if (def?.sensitive && !allowSensitive && name !== 'propose_crm_action') {
     return pack(false, null, 'Tool sensível bloqueada sem aprovação.');
   }
+  // Ferramenta que grava só roda com aprovação explícita de quem pediu (nunca do plano do modelo).
+  // (propose_crm_action só prepara a proposta: quem confirma é a pessoa, em /api/consult/action.)
+  if ((def?.permissions || []).some((p) => p !== 'read') && !allowSensitive && name !== 'propose_crm_action') {
+    return pack(false, null, 'Ação que grava precisa da confirmação de quem pediu.');
+  }
 
   try {
     const result = await withTimeout(

@@ -11,7 +11,7 @@
  * 8. APRENDER   — pessoa pode SALVAR o que a busca achou (persistente)
  */
 
-import { db, uid } from './db.mjs';
+import { db, uid, aoAbrirUnidade } from './db.mjs';
 
 export const CONSULT_METHOD = {
   version: 1,
@@ -73,7 +73,7 @@ export function ensureKnowledgeTable() {
   `);
 }
 
-ensureKnowledgeTable();
+aoAbrirUnidade(ensureKnowledgeTable);
 
 export function knowledgeKey(name) {
   return fold(name).replace(/[^a-z0-9]+/g, '').slice(0, 64);

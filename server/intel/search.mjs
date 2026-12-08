@@ -1,7 +1,7 @@
 /**
  * Hybrid Search — FTS5 + embeddings locais (sempre) + API embed se BYOK.
  */
-import { db, getSetting, uid } from '../db.mjs';
+import { db, getSetting, uid, naUnidade, unidadeAtualId } from '../db.mjs';
 import { listLearnings } from './memory.mjs';
 import {
   localVectorSearch,
@@ -62,10 +62,33 @@ function upsertFts({ scope, refId, title, body }) {
   ).run(scope, refId, title || '', body || '');
 }
 
-/** Reindexa CRM + knowledge + learnings no FTS. */
+/** Reindexa CRM + knowledge + learnings no FTS.
+ *  Numa transação só e sem o DELETE por linha: em FTS5 o `WHERE ref_id = ?` varre a tabela
+ *  inteira, então apagar linha a linha deixava o reindex quadrático (10 mil clientes = 72 s). */
 export function reindexConsultFts() {
   if (!hasFts()) return { ok: false, error: 'FTS5 indisponível neste SQLite' };
-  db.exec('DELETE FROM consult_fts');
+  const inserir = db.prepare('INSERT INTO consult_fts (scope, ref_id, title, body) VALUES (?, ?, ?, ?)');
+  const upsertFts = ({ scope, refId, title, body }) => inserir.run(scope, refId, title || '', body || '');
+  // Se já houver uma transação aberta (chamada de dentro de outra), roda dentro dela.
+  let abriu = false;
+  try {
+    db.exec('BEGIN');
+    abriu = true;
+  } catch {
+    /* já em transação */
+  }
+  try {
+    db.exec('DELETE FROM consult_fts');
+    const r = reindexDentro(upsertFts);
+    if (abriu) db.exec('COMMIT');
+    return r;
+  } catch (err) {
+    if (abriu) db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function reindexDentro(upsertFts) {
   let n = 0;
 
   const contacts = db.prepare('SELECT id, name, notes, email, city, stage, origin_campaign FROM contacts').all();
@@ -329,10 +352,16 @@ export function reindexAllSearch() {
 
 export { upsertLocalEmbedding, reindexLocalEmbeddings };
 
-// Indexa na carga (leve)
-try {
-  reindexConsultFts();
-  reindexLocalEmbeddings();
-} catch {
-  /* ignore */
+// Indexa na carga, mas depois que o servidor já está de pé (com base grande isto leva uns
+// segundos e não pode segurar a porta fechada).
+function indexarNaCarga() {
+  try {
+    reindexConsultFts();
+    reindexLocalEmbeddings();
+  } catch {
+    /* ignore */
+  }
 }
+if (process.env.NODE_ENV === 'test') indexarNaCarga();
+// Depois da subida o banco exige unidade: a indexação da carga é da unidade principal.
+else setTimeout(() => naUnidade(unidadeAtualId(), indexarNaCarga), 1500).unref?.();

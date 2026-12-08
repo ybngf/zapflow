@@ -2,9 +2,13 @@
 // Fluxo: anúncio/site -> /r/:slug (registra clique + gera código ZFxxxxx) -> wa.me com o código
 // -> primeira mensagem do cliente contém o código -> lead atribuído à campanha (first-touch).
 import crypto from 'node:crypto';
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, localDate, inicioDoDiaLocal } from './db.mjs';
+
+const somarDias = (dia, n) => new Date(Date.parse(`${dia}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 import { recordTouchpoint } from './tracking-v3.mjs';
+import { geocodificarPendentes } from './mapa.mjs';
 import { registerTrackingV3Routes } from './tracking-routes-v3.mjs';
+import { celulaCsv } from './csv.mjs';
 
 const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const REF_RE = /\bZF([A-HJ-NP-Z2-9]{5})\b/i;
@@ -106,9 +110,11 @@ function isWon(contact, ordersByContact) {
 }
 
 function buildOverview(days) {
-  const since = new Date(Date.now() - days * 86400000);
-  since.setHours(0, 0, 0, 0);
-  const sinceIso = since.toISOString();
+  // Dias no fuso da operação (os horários são gravados em UTC): de days-1 dias atrás até hoje.
+  const hoje = localDate();
+  const diaInicial = somarDias(hoje, -(days - 1));
+  const sinceIso = inicioDoDiaLocal(diaInicial);
+  const diaDe = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : localDate(v));
 
   const links = db.prepare('SELECT * FROM tracking_links ORDER BY created_at DESC').all().map((r) => ({ ...r }));
   const clicks = db.prepare('SELECT * FROM tracking_clicks WHERE created_at >= ? ORDER BY created_at ASC').all(sinceIso).map((r) => ({ ...r }));
@@ -127,17 +133,16 @@ function buildOverview(days) {
   // Série diária: cliques x leads (leads = contatos atribuídos pela data do clique de origem)
   const series = [];
   for (let i = 0; i < days; i++) {
-    const d = new Date(since.getTime() + i * 86400000);
-    series.push({ date: d.toISOString().slice(0, 10), clicks: 0, leads: 0, sales: 0 });
+    series.push({ date: somarDias(diaInicial, i), clicks: 0, leads: 0, sales: 0 });
   }
   const idx = new Map(series.map((p, i) => [p.date, i]));
   for (const c of clicks) {
-    const k = String(c.created_at).slice(0, 10);
+    const k = diaDe(c.created_at);
     if (idx.has(k)) series[idx.get(k)].clicks++;
   }
   const attributed = contacts.filter((c) => c.origin_source || c.origin_ref);
   for (const c of attributed) {
-    const k = String(c.origin_at || c.created_at).slice(0, 10);
+    const k = diaDe(c.origin_at || c.created_at);
     if (idx.has(k)) {
       series[idx.get(k)].leads++;
       if (isWon(c, ordersByContact)) series[idx.get(k)].sales++;
@@ -270,10 +275,7 @@ function snippetSource(base) {
 })();`;
 }
 
-function csvCell(v) {
-  const s = String(v ?? '');
-  return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
+const csvCell = (v) => celulaCsv(v, ',');
 
 function googleAdsTime(iso) {
   // Formato aceito pelo Google Ads: yyyy-MM-dd HH:mm:ss (fuso declarado no cabeçalho)
@@ -519,6 +521,8 @@ export function registerTrackingRoutes(app, { getConnectedNumber } = {}) {
       return res.status(400).json({ error: err.message });
     }
     const row = db.prepare('SELECT * FROM contacts WHERE id = ?').get(cur.id);
+    // Endereço novo na ficha: a fila descobre a coordenada para o mapa.
+    if (['cep', 'address', 'city', 'state'].some((k) => b[k] !== undefined)) geocodificarPendentes(req.unidadeId);
     res.json({ ...row, dossier: JSON.parse(row.dossier_json || '{}') });
   });
 
@@ -535,7 +539,7 @@ export function registerTrackingRoutes(app, { getConnectedNumber } = {}) {
         c.name, c.phone, c.email, c.doc, c.city, c.stage, (byContact.get(c.id) || []).length,
         contactRevenue(c, byContact).toFixed(2).replace('.', ','), c.origin_source, c.origin_medium, c.origin_campaign,
         String(c.created_at).slice(0, 10),
-      ].map((v) => { const s = String(v ?? ''); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(';'));
+      ].map((v) => celulaCsv(v, ';')).join(';'));
     }
     res.setHeader('Content-Disposition', 'attachment; filename="zapflow-clientes.csv"');
     res.type('text/csv').send('\uFEFF' + lines.join('\n'));

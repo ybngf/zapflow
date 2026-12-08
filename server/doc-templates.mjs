@@ -2,14 +2,16 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { db, DB_PATH, getSetting, uid } from './db.mjs';
+import { db, getSetting, uid, aoAbrirUnidade } from './db.mjs';
+import { atributos, primeiraTag, tags } from './texto-seguro.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PY_ENGINE = path.join(__dirname, 'doc_engine.py');
 
 function runPythonDocEngine(payload) {
   return new Promise((resolve, reject) => {
-    const child = execFile('python3', [PY_ENGINE], { maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
+    // Com prazo: um arquivo travado não prende um processo para sempre.
+    const child = execFile('python3', [PY_ENGINE], { maxBuffer: 20 * 1024 * 1024, timeout: 30000, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
       if (stdout && stdout.trim()) {
         try {
           const parsed = JSON.parse(stdout);
@@ -146,14 +148,14 @@ function decodeXmlEntities(str) {
 
 function wordXmlToHtml(xml) {
   if (!xml) return '';
-  const paragraphs = xml.match(/<w:p[\s>][\s\S]*?<\/w:p>/g) || [];
+  // Leitura linear (texto-seguro): a regex preguiçosa travava o servidor com tag sem fechar.
   const out = [];
-  for (const p of paragraphs) {
-    const isHeading = /w:pStyle[^>]+w:val="(Heading|Title|T[ií]tulo)/i.test(p);
-    const runs = p.match(/<w:r[\s>][\s\S]*?<\/w:r>/g) || [];
+  for (const { conteudo: p } of tags(xml, 'w:p')) {
+    const estilo = atributos(primeiraTag(p, 'w:pStyle')?.attrs)['w:val'] || '';
+    const isHeading = /^(heading|title|t[ií]tulo)/i.test(estilo);
     let lineHtml = '';
-    for (const r of runs) {
-      const texts = [...r.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => decodeXmlEntities(m[1])).join('');
+    for (const { conteudo: r } of tags(p, 'w:r')) {
+      const texts = tags(r, 'w:t').map((m) => decodeXmlEntities(m.conteudo)).join('');
       if (!texts) continue;
       const bold = /<w:b(?:\s|\/|>)/.test(r) && !/<w:b\s+w:val="0"/.test(r);
       const italic = /<w:i(?:\s|\/|>)/.test(r) && !/<w:i\s+w:val="0"/.test(r);
@@ -190,10 +192,10 @@ function parseImportedFile(filename, contentBase64) {
   }
   const text = buf.toString('utf8');
   if (lower.endsWith('.html') || lower.endsWith('.htm')) {
-    const bodyMatch = text.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    const body = primeiraTag(text, 'body', { maiusculas: true });
     return {
       header_html: '',
-      body_html: (bodyMatch ? bodyMatch[1] : text).trim(),
+      body_html: (body ? body.conteudo : text).trim(),
       footer_html: '',
     };
   }
@@ -371,7 +373,7 @@ function seedDefaultTemplates() {
   }
 }
 
-seedDefaultTemplates();
+aoAbrirUnidade(seedDefaultTemplates);
 
 function fillTokens(html, map) {
   let out = String(html || '');
@@ -558,7 +560,8 @@ export function registerDocTemplateRoutes(app, { callBYOK }) {
 
       const pyOut = await runPythonDocEngine({
         action: 'generate',
-        db_path: DB_PATH,
+        // Banco da unidade atual (DB_PATH é sempre o da principal: a filial geraria com os dados da matriz).
+        db_path: db.prepare('PRAGMA database_list').all().find((x) => x.name === 'main')?.file || ':memory:',
         contact_id: contact.id,
         doc_type: docType,
         template_id: b.template_id || null,

@@ -3,7 +3,7 @@
  * Controle de Contexto/Desperdício, Rentabilidade de Agentes e Orçamentos.
  */
 import crypto from 'node:crypto';
-import { db, uid } from './db.mjs';
+import { db, uid, aoAbrirUnidade } from './db.mjs';
 
 export function toCents(v) {
   const n = Number(v);
@@ -1369,4 +1369,4 @@ export function getAgentProfitability({ days = 30 } = {}) {
     .sort((a, b) => b.costBrl - a.costBrl || b.attendances - a.attendances);
 }
 
-initAiMeteringSchema();
+aoAbrirUnidade(initAiMeteringSchema);

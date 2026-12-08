@@ -5,9 +5,10 @@
  */
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import {spawnSync} from 'node:child_process';
+import { execFile } from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import { db, uid } from './db.mjs';
+import { atributos, primeiraTag, tags } from './texto-seguro.mjs';
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10MB
 
@@ -174,33 +175,41 @@ function readZipEntries(buffer) {
   return entries;
 }
 
-function parseXlsxBuffer(buffer) {
+/** Linhas da primeira planilha de um .xlsx (leitura em JS, com limite: sem processo externo). */
+export function gradeDoXlsx(buffer) {
   const entries = readZipEntries(buffer);
   const ssXml = entries.get('xl/sharedStrings.xml')?.toString('utf8') || '';
   const shared = [];
-  for (const m of ssXml.matchAll(/<si[\s>][\s\S]*?<\/si>/g)) {
-    const txt = [...m[0].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('');
+  // Leitura linear (texto-seguro): a regex preguiçosa travava o servidor com tag sem fechar.
+  for (const si of tags(ssXml, 'si')) {
+    const txt = tags(si.conteudo, 't').map((t) => t.conteudo).join('');
     shared.push(txt.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"'));
   }
   const sheetXml = entries.get('xl/worksheets/sheet1.xml')?.toString('utf8') || '';
   if (!sheetXml) return { headers: [], rows: [] };
 
   const grid = [];
-  for (const rowM of sheetXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+  for (const linha of tags(sheetXml, 'row')) {
     const rowCells = [];
-    for (const cM of rowM[1].matchAll(/<c\b([^>]*?)>([\s\S]*?)<\/c>/g)) {
-      const type = cM[1].match(/\bt="([^"]+)"/)?.[1] || '';
-      const letters = cM[1].match(/\br="([A-Z]+)\d+"/)?.[1];
+    for (const cel of tags(linha.conteudo, 'c')) {
+      const at = atributos(cel.attrs);
+      const type = at.t || '';
+      const letters = /^([A-Z]{1,3})\d+$/.exec(at.r || '')?.[1];
       const index = letters ? [...letters].reduce((n,c) => n*26+c.charCodeAt(0)-64,0)-1 : rowCells.length;
       if (index < 0 || index >= 16384) continue;
-      const inner = cM[2] || '';
-      const vMatch = inner.match(/<v>([\s\S]*?)<\/v>/) || inner.match(/<t[^>]*>([\s\S]*?)<\/t>/);
-      let val = vMatch ? vMatch[1] : '';
+      const inner = cel.conteudo || '';
+      const vMatch = primeiraTag(inner, 'v') || primeiraTag(inner, 't');
+      let val = vMatch ? vMatch.conteudo : '';
       if (type === 's' && shared[Number(val)] !== undefined) val = shared[Number(val)];
       rowCells[index] = String(val).trim();
     }
     if (rowCells.some(Boolean)) grid.push(rowCells);
   }
+  return grid;
+}
+
+function parseXlsxBuffer(buffer) {
+  const grid = gradeDoXlsx(buffer);
   if (!grid.length) return { headers: [], rows: [] };
   const headers = grid[0];
   const rows = grid.slice(1).map((r) => {
@@ -211,13 +220,33 @@ function parseXlsxBuffer(buffer) {
   return { headers:headers.filter(Boolean), rows };
 }
 
-function parsePdfBuffer(buffer) {
-  const commands = [['pdftotext',['-layout','-','-']]];
-  if (process.platform === 'darwin') commands.push(['/usr/bin/swift',[fileURLToPath(new URL('./tracking_pdf.swift',import.meta.url))]]);
-  for (const [command,args] of commands) {
-    const result = spawnSync(command,args,{input:buffer,encoding:'utf8',timeout:30000,maxBuffer:5*1024*1024});
-    if (result.status !== 0 || !result.stdout) continue;
-    const lines = result.stdout.split(/\r?\n/).map(line=>line.trim()).filter(line=>/\t| {2,}|;/.test(line));
+// Ler o texto do PDF (pdftotext / swift) leva segundos: antes rodava síncrono e o servidor
+// inteiro parava (todas as unidades) enquanto isso. Agora roda em paralelo ao resto, um por vez.
+let filaDoPdf = Promise.resolve();
+function rodar(command, args, input) {
+  return new Promise((resolve) => {
+    const child = execFile(command, args, { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', maxBuffer: 5 * 1024 * 1024 }, (err, stdout) => resolve(err ? '' : String(stdout || '')));
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
+  });
+}
+export function textoDoPdf(buffer) {
+  const vez = filaDoPdf.then(async () => {
+    const commands = [['pdftotext', ['-layout', '-', '-']]];
+    if (process.platform === 'darwin') commands.push(['/usr/bin/swift', [fileURLToPath(new URL('./tracking_pdf.swift', import.meta.url))]]);
+    for (const [command, args] of commands) {
+      const out = await rodar(command, args, buffer);
+      if (out) return out;
+    }
+    return '';
+  });
+  filaDoPdf = vez.catch(() => '');
+  return vez;
+}
+
+function parsePdfBuffer(buffer, textoExtraido = '') {
+  if (textoExtraido) {
+    const lines = textoExtraido.split(/\r?\n/).map(line=>line.trim()).filter(line=>/\t| {2,}|;/.test(line));
     if (lines.length >= 2) return {...parseCsvText(lines.map(line=>line.replace(/ {2,}/g,'\t')).join('\n')),requiresHumanReview:true};
   }
   // Extração conservadora de texto de PDF para revisão humana (nunca inventa dados)
@@ -258,7 +287,7 @@ function isTotalRow(campaignName = '') {
   return !n || /^(total|total geral|account total|grand total|resumo|summary|subtotal)/.test(n);
 }
 
-export function previewReportImport({ filename = 'relatorio.csv', contentBase64 = '', rawText = '', overrideMapping = null, platformOverride = null }) {
+export function previewReportImport({ filename = 'relatorio.csv', contentBase64 = '', rawText = '', overrideMapping = null, platformOverride = null, pdfText = '' }) {
   const buf = contentBase64 ? Buffer.from(String(contentBase64), 'base64') : Buffer.from(String(rawText || ''), 'utf8');
   if (buf.length > MAX_BYTES) throw new Error('Arquivo excede o limite máximo de 10MB.');
   if (buf.length === 0) throw new Error('Arquivo vazio.');
@@ -269,7 +298,7 @@ export function previewReportImport({ filename = 'relatorio.csv', contentBase64 
 
   let parsed;
   if (format === 'xlsx') parsed = parseXlsxBuffer(buf);
-  else if (format === 'pdf') parsed = parsePdfBuffer(buf);
+  else if (format === 'pdf') parsed = parsePdfBuffer(buf, pdfText);
   else {
     const encoding = buf[0]===0xff && buf[1]===0xfe ? 'utf-16le' : buf[0]===0xfe && buf[1]===0xff ? 'utf-16be' : 'utf-8';
     let decoded;
@@ -414,8 +443,8 @@ function refreshDimensions(campaignId) {
 
 export function commitReportImport(args) { return atomic(() => commitReportRows(args)); }
 
-function commitReportRows({ reviewedPdf = false, filename, contentBase64 = '', rawText = '', overrideMapping = null, platformOverride = null, allowDuplicateFile = false }) {
-  const prev = previewReportImport({ filename, contentBase64, rawText, overrideMapping, platformOverride });
+function commitReportRows({ reviewedPdf = false, filename, contentBase64 = '', rawText = '', overrideMapping = null, platformOverride = null, allowDuplicateFile = false, pdfText = '' }) {
+  const prev = previewReportImport({ filename, contentBase64, rawText, overrideMapping, platformOverride, pdfText });
   if (prev.requiresHumanReview && !reviewedPdf) throw new Error('Revise e confirme os valores extraídos do PDF.');
   if (!allowDuplicateFile) {
     const dup = db.prepare("SELECT id FROM report_imports WHERE file_hash = ? AND status = 'committed' LIMIT 1").get(prev.fileHash);

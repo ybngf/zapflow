@@ -65,11 +65,8 @@ export function WeekPillBars({
         <div key={i} className="bento-week-col">
           <div className="bento-week-track">
             <div
-              className="bento-week-fill"
-              style={{
-                height: `${v > 0 ? Math.max(12, Math.min(100, v)) : 0}%`,
-                background: i === activeIndex ? color : 'var(--bento-bar-muted)',
-              }}
+              className={`bento-week-fill ${i === activeIndex ? 'is-pico' : ''}`}
+              style={{ height: `${v > 0 ? Math.max(12, Math.min(100, v)) : 0}%` }}
             />
           </div>
           <span className={`bento-week-day ${i === activeIndex ? 'on' : ''}`}>{days[i]}</span>
@@ -97,12 +94,8 @@ export function SegmentBlocks({
         return (
           <div key={i} className="bento-block-slot">
             <div
-              className="bento-block-fill"
-              style={{
-                height: on ? `${heights[i % heights.length]}%` : '100%',
-                background: on ? color : 'var(--rebaixo)',
-                opacity: on ? 1 : 0.7,
-              }}
+              className={`bento-block-fill ${on ? 'is-on' : ''}`}
+              style={{ height: on ? `${heights[i % heights.length]}%` : '100%' }}
             />
           </div>
         );
@@ -134,7 +127,7 @@ export function RingGauge({
           cy="28"
           r={r}
           fill="none"
-          stroke={color}
+          stroke="var(--ci-acento, #f2553d)"
           strokeWidth="5.5"
           strokeLinecap="round"
           strokeDasharray={c}
@@ -142,7 +135,7 @@ export function RingGauge({
           transform="rotate(-90 28 28)"
         />
       </svg>
-      <span className="bento-ring-txt mono">{label}</span>
+      <span className="bento-ring-txt">{label}</span>
     </div>
   );
 }
@@ -158,13 +151,13 @@ export function EnergyBar({
   const p = Math.max(8, Math.min(100, percent));
   return (
     <div className="bento-energy" aria-hidden="true">
-      <div className="bento-energy-scale mono">
+      <div className="bento-energy-scale">
         <span>0</span>
         <span>50</span>
         <span>100%</span>
       </div>
       <div className="bento-energy-track">
-        <div className="bento-energy-fill" style={{ width: `${p}%`, background: color }}>
+        <div className="bento-energy-fill" style={{ width: `${p}%` }}>
           <span className="bento-energy-notch" />
         </div>
       </div>

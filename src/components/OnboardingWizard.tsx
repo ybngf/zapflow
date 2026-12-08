@@ -78,7 +78,26 @@ export function OnboardingWizard({ data, initialStep = 'perfil', onClose, onFini
     if (next) setStep(next.id);
   };
 
-  const waReady = checklist.whatsapp || data.whatsapp.status === 'connected';
+  // Status do WhatsApp ao vivo: enquanto o QR é gerado ou espera a leitura, a tela pergunta de novo
+  // sozinha (antes o QR só aparecia com F5, e a pessoa clicava de novo em "Gerar QR Code").
+  const [waAoVivo, setWaAoVivo] = useState<Props['data']['whatsapp'] | null>(null);
+  const wa = waAoVivo || data.whatsapp;
+  const esperandoQr = wa.status === 'connecting' || wa.status === 'qr';
+  useEffect(() => {
+    if (step !== 'whatsapp' || !esperandoQr) return;
+    const t = window.setInterval(async () => {
+      try {
+        const r = await fetch('/api/whatsapp/status');
+        if (!r.ok) return;
+        const st = await r.json();
+        setWaAoVivo(st);
+        if (st.status === 'connected') refreshBootstrap();
+      } catch {}
+    }, 2500);
+    return () => window.clearInterval(t);
+  }, [step, esperandoQr, refreshBootstrap]);
+
+  const waReady = checklist.whatsapp || wa.status === 'connected';
   const iaReady = checklist.ia || data.aiConfig.hasKey;
   const pixReady = checklist.checkout || Boolean(data.pixConfig?.key);
   const readyCount = [true, waReady, iaReady, pixReady].filter(Boolean).length;
@@ -281,26 +300,27 @@ export function OnboardingWizard({ data, initialStep = 'perfil', onClose, onFini
                   <div>
                     <strong>Baileys (QR Code local · não oficial)</strong>
                     <p>
-                      {data.whatsapp.connectedUser
-                        ? `Conectado como ${data.whatsapp.connectedUser.name}`
-                        : `Estado atual: ${data.whatsapp.status}`}
+                      {wa.connectedUser
+                        ? `Conectado como ${wa.connectedUser.name}`
+                        : `Estado atual: ${wa.status}`}
                     </p>
                   </div>
                   <button
                     type="button"
                     className="btn btn-acao"
+                    disabled={esperandoQr || wa.status === 'connected'}
                     onClick={async () => {
-                      await fetch('/api/whatsapp/connect', { method: 'POST' });
-                      await refreshBootstrap();
+                      const r = await fetch('/api/whatsapp/connect', { method: 'POST' });
+                      if (r.ok) setWaAoVivo(await r.json());
                       onToast('Gerando QR Code…');
                     }}
                   >
-                    <QrCode size={15} /> Gerar QR Code
+                    <QrCode size={15} /> {esperandoQr ? (wa.qrDataUrl ? 'Esperando a leitura…' : 'Gerando QR Code…') : 'Gerar QR Code'}
                   </button>
                 </div>
-                {data.whatsapp.qrDataUrl && (
+                {wa.qrDataUrl && (
                   <div className="sys-qr-wrap">
-                    <img src={data.whatsapp.qrDataUrl} alt="QR Code WhatsApp" width={210} height={210} />
+                    <img src={wa.qrDataUrl} alt="QR Code WhatsApp" width={210} height={210} />
                     <span>Abra o WhatsApp → Aparelhos conectados → Conectar aparelho</span>
                   </div>
                 )}

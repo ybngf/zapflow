@@ -67,7 +67,7 @@ try {
   assert.match(teste.json.message, /conectado/i);
 
   const cfg = (await api('/api/settings/auto-reply')).json;
-  await api('/api/settings/auto-reply', { method: 'POST', body: { ...cfg, aiDebounceSec: 0, welcome: { ...cfg.welcome, enabled: false }, keywords: [] } });
+  await api('/api/settings/auto-reply', { method: 'POST', body: { ...cfg, aiDebounceSec: 0, welcome: { ...cfg.welcome, enabled: true, message: 'Olá! Já vamos te atender.' }, keywords: [] } });
 
   // Assinatura com segredo errado e assinatura velha: recusadas, mesmo sem token na URL.
   const msgOk = envelope(
@@ -96,6 +96,23 @@ try {
   assert.ok(enviados.length > 0, 'a resposta foi enviada pelo Ementai Zap');
   assert.equal(enviados[0].recipient, '5566900000401');
   assert.ok(enviados[0].text);
+
+  // Vários números: o mesmo gateway cadastrado como número da unidade.
+  const novo = await api('/api/whatsapp/numeros', {
+    method: 'POST',
+    body: { nome: 'Escritório', cor: '#16a34a', provedor: 'ementaizap', config: { url: gatewayUrl, apiKey: API_KEY, webhookSecret: SECRET } },
+  });
+  assert.ok(novo.status < 300, novo.text);
+  const antes = enviados.length;
+  const msgNumero = envelope(
+    { ID: 'EZ9', Chat: '5566900000409@s.whatsapp.net', Sender: '5566900000409@s.whatsapp.net', IsFromMe: false, PushName: 'Bruno' },
+    { conversation: 'oi' },
+  );
+  assert.equal((await postAssinado(msgNumero, { secret: 'outro-segredo-qualquer-123' })).status, 401, 'assinatura errada recusada também com números');
+  assert.equal((await postAssinado(msgNumero)).status, 200, 'a assinatura identifica o número');
+  assert.ok(await contato('5566900000409'));
+  for (let i = 0; i < 50 && enviados.length === antes; i++) await espera(100);
+  assert.equal(enviados.at(-1).recipient, '5566900000409');
 
   console.log('✅ Ementai Zap: webhook assinado, filtros, teste de conexão e envio funcionando.');
 } finally {

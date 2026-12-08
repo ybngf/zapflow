@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BuscaCliente } from './ui/BuscaCliente';
 import {
   Calendar,
   CheckCircle2,
@@ -594,12 +595,7 @@ export function AgendaModule({
             <form className="proposal-fields" onSubmit={handleCreateMeeting}>
               <label>
                 Cliente
-                <select required value={formContactId} onChange={(e) => setFormContactId(e.target.value)}>
-                  <option value="">Selecione um cliente...</option>
-                  {data.contacts.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>
-                  ))}
-                </select>
+                <BuscaCliente required clientes={data.contacts} valor={formContactId} onChange={(id) => setFormContactId(id)} />
               </label>
 
               <label>

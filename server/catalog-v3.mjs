@@ -4,7 +4,7 @@
 // Agnóstico a segmento: funciona de loja online a serviços, agro ou food.
 // ============================================================================
 
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, aoAbrirUnidade, localDate, localDay, inicioDoDiaLocal, limitesDoDiaLocal } from './db.mjs';
 import { createFinancialEntry } from './finance-v3.mjs';
 import { getWhatsAppStatus, sendWhatsAppText } from './baileys.mjs';
 
@@ -268,7 +268,7 @@ export function initCatalogV3Schema() {
   } catch {}
 }
 
-initCatalogV3Schema();
+aoAbrirUnidade(initCatalogV3Schema);
 
 // ============================================================================
 // Configurações do Catálogo & Categorias Personalizadas
@@ -968,7 +968,7 @@ export function listStockMovements({ productId = null, type = null, limit = 80 }
 }
 
 // Resolve a árvore plana de itens que precisam ser reservados/consumidos para um produto
-function expandConsumptionTree(productId, multiplier = 1, visited = new Set()) {
+export function expandConsumptionTree(productId, multiplier = 1, visited = new Set()) {
   if (visited.has(productId)) return [];
   visited.add(productId);
   const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
@@ -1650,6 +1650,21 @@ export async function sendPurchaseOrderToSupplier(poId) {
  * - Atualiza custo unitário do item e recalcula custos de produtos compostos
  * - Gera 1 única obrigação financeira (A Pagar) em fin_entries sem duplicar despesas!
  */
+// Outros módulos (ex.: Recursos do processo) reagem quando uma compra chega ou é cancelada.
+const ouvintesDeCompra = [];
+export function aoMudarCompra(fn) {
+  ouvintesDeCompra.push(fn);
+}
+function avisarCompra(poId, mudanca, actor) {
+  for (const fn of ouvintesDeCompra) {
+    try {
+      fn({ poId, mudanca, actor });
+    } catch (e) {
+      console.warn('[compras] ouvinte falhou:', e.message);
+    }
+  }
+}
+
 export function receivePurchaseOrder(poId, { dueDate = null, markPaid = false, actor = 'owner' } = {}) {
   const po = listPurchaseOrders().find((o) => o.id === poId);
   if (!po) throw Object.assign(new Error('Pedido de compra não encontrado.'), { statusCode: 404 });
@@ -1710,8 +1725,8 @@ export function receivePurchaseOrder(poId, { dueDate = null, markPaid = false, a
           origin_type: 'restock',
           origin_ref_id: po.id,
           amount: po.total_amount,
-          competence_date: now.slice(0, 10),
-          due_date: dueDate || now.slice(0, 10),
+          competence_date: localDay(now),
+          due_date: dueDate || localDay(now),
         },
         { actor }
       );
@@ -1722,6 +1737,7 @@ export function receivePurchaseOrder(poId, { dueDate = null, markPaid = false, a
     }
   }
 
+  avisarCompra(po.id, 'recebida', actor);
   return { ok: true, purchaseOrder: listPurchaseOrders().find((o) => o.id === po.id), financeEntryId: finEntryId };
 }
 
@@ -1732,6 +1748,7 @@ export function cancelPurchaseOrder(poId) {
     throw Object.assign(new Error('Pedido de compra já recebido não pode ser cancelado.'), { statusCode: 409 });
   }
   db.prepare("UPDATE purchase_orders SET status = 'canceled', updated_at = ? WHERE id = ?").run(new Date().toISOString(), poId);
+  avisarCompra(poId, 'cancelada', 'owner');
   return { ok: true };
 }
 
@@ -1740,28 +1757,29 @@ export function cancelPurchaseOrder(poId) {
 // ============================================================================
 
 export function buildDailyOperationsReport(dateIso = null) {
-  const day = String(dateIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const day = String(dateIso || localDate()).slice(0, 10);
+  const [ini, fim] = limitesDoDiaLocal(day);
   const soldRows = db
     .prepare(
       `SELECT o.product_id, o.item_name, SUM(o.quantity) as qty, SUM(o.total_amount) as revenue,
               SUM(o.total_cost) as total_cost, COUNT(*) as orders_count
        FROM orders o
-       WHERE o.op_stage != 'cancelado' AND o.created_at LIKE ?
+       WHERE o.op_stage != 'cancelado' AND o.created_at >= ? AND o.created_at < ?
        GROUP BY o.product_id, o.item_name
        ORDER BY revenue DESC`
     )
-    .all(`${day}%`);
+    .all(ini, fim);
 
   const consumedRows = db
     .prepare(
       `SELECT m.product_id, p.name as product_name, m.unit, SUM(m.quantity) as qty, SUM(m.total_cost) as total_cost
        FROM stock_movements m
        INNER JOIN products p ON p.id = m.product_id
-       WHERE m.movement_type IN ('out','consume','loss') AND m.created_at LIKE ?
+       WHERE m.movement_type IN ('out','consume','loss') AND m.created_at >= ? AND m.created_at < ?
        GROUP BY m.product_id, p.name, m.unit
        ORDER BY qty DESC`
     )
-    .all(`${day}%`);
+    .all(ini, fim);
 
   const restock = computeRestockSuggestions({ lookbackDays: 14 });
   const totalRevenue = roundMoney(soldRows.reduce((s, r) => s + Number(r.revenue || 0), 0));
@@ -1883,7 +1901,7 @@ export function analyzeCatalogSales({ days = 1 } = {}) {
   const d = Math.max(1, Math.min(365, Number(days) || 1));
   const since =
     d === 1
-      ? `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+      ? inicioDoDiaLocal()
       : new Date(Date.now() - d * 86400 * 1000).toISOString();
 
   const rows = db

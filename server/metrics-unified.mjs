@@ -37,7 +37,10 @@ export function computeUnifiedMetrics({
   voiceStatus = null,
   publicApisCount = 0,
   googleCalendarStatus = null,
+  // Cargos 2.0: quando o cargo vê só parte da unidade, os números são só desses clientes.
+  filtroCliente = null,
 } = {}) {
+  const doAlcance = (id) => !filtroCliente || filtroCliente(id);
   const windowDays = Math.max(1, Math.min(365, Number(days) || 30));
   const today = localDate();
   const sinceIso = `${isoDateDaysAgo(windowDays)}T00:00:00.000Z`;
@@ -67,7 +70,7 @@ export function computeUnifiedMetrics({
   });
 
   // 2. Contatos & Pipeline Comercial (separa negociação ativa de fechados/perdidos)
-  const contacts = db.prepare('SELECT id, name, stage, deal_value, last_message_at, created_at FROM contacts').all();
+  const contacts = db.prepare('SELECT id, name, stage, deal_value, last_message_at, created_at FROM contacts').all().filter((c) => doAlcance(c.id));
   const activeNegotiations = contacts.filter((c) => !isClosedCommercialStage(c.stage) && !isLostCommercialStage(c.stage));
   const closedDeals = contacts.filter((c) => isClosedCommercialStage(c.stage));
   const lostDeals = contacts.filter((c) => isLostCommercialStage(c.stage));
@@ -81,7 +84,7 @@ export function computeUnifiedMetrics({
   const conversionRatePct = contacts.length > 0 ? Math.round((closedDeals.length / contacts.length) * 100) : null;
 
   // 3. Pedidos (Operacional)
-  const orders = db.prepare('SELECT id, contact_id, total_amount, op_stage, created_at FROM orders').all();
+  const orders = db.prepare('SELECT id, contact_id, total_amount, op_stage, created_at FROM orders').all().filter((o) => doAlcance(o.contact_id));
   const activeOrders = orders.filter((o) => o.op_stage !== 'concluido' && o.op_stage !== 'cancelado');
   const completedOrders = orders.filter((o) => o.op_stage === 'concluido');
   const canceledOrders = orders.filter((o) => o.op_stage === 'cancelado');
@@ -162,7 +165,7 @@ export function computeUnifiedMetrics({
   } catch {}
 
   // 5. Propostas
-  const proposals = db.prepare('SELECT id, amount, status, created_at FROM proposals').all();
+  const proposals = db.prepare('SELECT id, contact_id, amount, status, created_at FROM proposals').all().filter((p) => doAlcance(p.contact_id));
   const propDraft = proposals.filter((p) => p.status === 'draft');
   const propSent = proposals.filter((p) => p.status === 'sent');
   const propAccepted = proposals.filter((p) => p.status === 'accepted');
@@ -205,7 +208,7 @@ export function computeUnifiedMetrics({
   const messagesPeriod = safeTableCount('SELECT COUNT(*) as c FROM messages WHERE created_at >= ?', sinceIso);
 
   // 7. Agenda
-  const meetings = db.prepare('SELECT id, scheduled_at, status, meet_url, google_event_id FROM meetings').all();
+  const meetings = db.prepare('SELECT id, contact_id, scheduled_at, status, meet_url, google_event_id FROM meetings').all().filter((m) => !m.contact_id || doAlcance(m.contact_id));
   const nowIso = new Date().toISOString();
   const scheduledMeetings = meetings.filter((m) => m.status === 'scheduled');
   const upcomingMeetings = scheduledMeetings.filter((m) => String(m.scheduled_at || '') >= today);

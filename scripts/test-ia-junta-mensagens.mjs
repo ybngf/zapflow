@@ -12,8 +12,9 @@ const { db, setSetting } = await import('../server/db.mjs');
 const { handleInboundMessage, saveAutoReplyConfig } = await import('../server/inbound.mjs');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// IA ligada sem chave: responde com o texto padrão, sem chamar provedor nenhum.
-setSetting('ai_config', { provider: 'openai', apiKey: '', autoReply: true });
+// IA simulada (nada sai da máquina).
+const { ligarIaSimulada } = await import('./lib/ia-simulada.mjs');
+const ia = ligarIaSimulada();
 saveAutoReplyConfig({ aiDebounceSec: 0.3, welcome: { enabled: false }, keywords: [] });
 
 const respostasIa = [];
@@ -29,6 +30,10 @@ const contact = db.prepare('SELECT id FROM contacts WHERE phone = ?').get(phone)
 const salvas = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE contact_id = ? AND sender = 'ai'").get(contact.id).c;
 assert.equal(respostasIa.length, 1, 'uma resposta enviada para as três mensagens');
 assert.equal(salvas, 1, 'uma resposta da IA salva na conversa');
+assert.equal(ia.chamadas.length, 1, 'a IA foi chamada uma vez só');
+const ultima = ia.chamadas[0].messages.at(-1);
+assert.equal(ultima.role, 'user', 'a conversa enviada ao Claude termina com o cliente');
+assert.match(ultima.content, /oi[\s\S]*tudo bem\?[\s\S]*preço do bolo/, 'a IA recebeu as três mensagens juntas');
 
 // Com 0, volta ao comportamento antigo: cada mensagem tem resposta.
 saveAutoReplyConfig({ aiDebounceSec: 0 });

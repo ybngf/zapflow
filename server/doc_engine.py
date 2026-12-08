@@ -144,11 +144,27 @@ def _paragraph_to_html(p_elem: ET.Element, inline: bool = False) -> str:
     return f'<p style="margin:0 0 9px;">{joined}</p>'
 
 
+LIMITE_XML_DOCX = 20 * 1024 * 1024
+
+
+def ler_xml_do_zip(zf: zipfile.ZipFile, nome: str) -> bytes:
+    """Lê um XML do .docx com limite: zip-bomba (20 MB que viram 2 GB) e DOCTYPE/ENTITY ficam de fora."""
+    if zf.getinfo(nome).file_size > LIMITE_XML_DOCX:
+        raise ValueError("Arquivo .docx grande demais.")
+    with zf.open(nome) as f:
+        dados = f.read(LIMITE_XML_DOCX + 1)
+    if len(dados) > LIMITE_XML_DOCX:
+        raise ValueError("Arquivo .docx grande demais.")
+    if b"<!DOCTYPE" in dados or b"<!ENTITY" in dados:
+        raise ValueError("Arquivo .docx com conteúdo não suportado.")
+    return dados
+
+
 def handle_import_docx(payload: dict) -> dict:
     raw = base64.b64decode(payload.get("content_base64") or "")
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         names = set(zf.namelist())
-        doc_xml = zf.read("word/document.xml") if "word/document.xml" in names else b""
+        doc_xml = ler_xml_do_zip(zf, "word/document.xml") if "word/document.xml" in names else b""
         hdr_name = next((n for n in ("word/header1.xml", "word/header2.xml") if n in names), None)
         ftr_name = next((n for n in ("word/footer1.xml", "word/footer2.xml") if n in names), None)
         body_html = word_xml_to_html(doc_xml)
@@ -156,9 +172,9 @@ def handle_import_docx(payload: dict) -> dict:
             raise ValueError("Não foi possível extrair texto do arquivo .docx.")
         return {
             "ok": True,
-            "header_html": word_xml_to_html(zf.read(hdr_name)) if hdr_name else "",
+            "header_html": word_xml_to_html(ler_xml_do_zip(zf, hdr_name)) if hdr_name else "",
             "body_html": body_html,
-            "footer_html": word_xml_to_html(zf.read(ftr_name)) if ftr_name else "",
+            "footer_html": word_xml_to_html(ler_xml_do_zip(zf, ftr_name)) if ftr_name else "",
         }
 
 

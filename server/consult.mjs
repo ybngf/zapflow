@@ -44,6 +44,7 @@ import { getLiveMindMap, rebuildKnowledgeGraph } from './intel/graph.mjs';
 import { reindexConsultFts } from './intel/search.mjs';
 import { reason, isCrmish, interpret } from './intel/reasoner.mjs';
 import { groundContext, isFollowUpQuestion } from './intel/session-context.mjs';
+import { meta, primeiraTag, textoCurto } from './texto-seguro.mjs';
 
 function packOut(payload, step) {
   return humanizeConsultPayload(attachMethodMeta(payload, step));
@@ -125,16 +126,9 @@ async function fetchPageMeta(url) {
       maxBytes: 2 * 1024 * 1024,
     });
     const html = await r.text();
-    const pick = (re) => {
-      const m = html.match(re);
-      return m ? String(m[1]).replace(/\s+/g, ' ').trim() : '';
-    };
-    const title =
-      pick(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)/i) ||
-      pick(/<title[^>]*>([^<]+)<\/title>/i);
-    const desc =
-      pick(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)/i) ||
-      pick(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)/i);
+    // Leitura linear (texto-seguro): regex com [^>]+ volta atrás e trava o servidor com página hostil.
+    const title = textoCurto(meta(html, 'og:title'), 160) || textoCurto(primeiraTag(html, 'title', { maiusculas: true })?.conteudo, 160);
+    const desc = textoCurto(meta(html, 'og:description') || meta(html, 'description'), 320);
     return {
       ok: r.ok,
       ms: Date.now() - started,

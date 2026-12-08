@@ -1,18 +1,7 @@
 import React, { useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  Building2,
-  Check,
-  Eye,
-  EyeOff,
-  Lock,
-  ShieldCheck,
-  MessageSquare,
-  Sparkles,
-  CreditCard,
-} from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { ZapFlowLogo } from './ZapFlowLogo';
+import { Mascote } from './Mascote';
 
 export interface AuthUser {
   id: string;
@@ -134,248 +123,216 @@ export const AuthGate: React.FC<AuthGateProps> = ({ initialized, onAuthenticated
   };
 
   if (!initialized) {
-    const railSteps = [
-      { id: 'conta', label: 'Conta admin', sub: 'Acesso protegido da operação', icon: <Lock size={15} />, state: step === 1 ? 'active' : 'done' },
-      { id: 'empresa', label: 'Perfil da empresa', sub: 'Ficha que guia os agentes', icon: <Building2 size={15} />, state: step === 2 ? 'active' : '' },
-      { id: 'whatsapp', label: 'WhatsApp', sub: 'Oficial (Meta) ou QR', icon: <MessageSquare size={15} />, state: '' },
-      { id: 'ia', label: 'IA (BYOK)', sub: 'Provedor e modelo', icon: <Sparkles size={15} />, state: '' },
-      { id: 'pix', label: 'Checkout / Pix', sub: 'Recebimento direto', icon: <CreditCard size={15} />, state: '' },
-    ];
+    // Criar a conta: o mesmo palco das novidades, com o print do painel no fundo e o bonequinho.
+    // Depois daqui vêm as boas-vindas e os primeiros passos (PrimeiraConta.tsx).
+    const titulo = step === 1 ? 'Vamos criar sua conta' : 'Agora, a sua empresa';
+    const descricao =
+      step === 1
+        ? 'Você fica como dono desta instalação. Depois daqui, só entra quem você convidar.'
+        : 'O nome aparece no painel e nas propostas. O resto ensina a IA a falar do seu jeito, e dá para preencher depois.';
     return (
-      <div className="onb-overlay is-setup" role="main" aria-label="Instalação do ZapFlow">
-        <div className="onb-shell">
-          <aside className="onb-rail">
-            <div className="onb-rail-top">
-              <span className="onb-brand">
-                <ZapFlowLogo size={28} />
-                <strong>ZapFlow OS</strong>
-              </span>
-              <p className="onb-rail-desc">Primeiro a conta e o perfil da empresa. Depois WhatsApp, IA e Pix, cada um pode ser pulado e ajustado em Conexões.</p>
-            </div>
-            <ol className="onb-rail-steps" aria-label="Etapas">
-              {railSteps.map((r) => (
-                <li key={r.id}>
-                  <div aria-current={r.state === 'active' ? 'step' : undefined} className={`onb-rail-step ${r.state}`}>
-                    <span className="onb-step-ico">{r.state === 'done' ? <Check size={14} /> : r.icon}</span>
-                    <span className="onb-step-txt">
-                      <strong>{r.label}</strong>
-                      <small>{r.sub}</small>
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ol>
-            <span className="auth-sec-pill onb-sec-pill" title="Sessão HttpOnly, hash scrypt, proteção CSRF e anti-força-bruta">
-              <ShieldCheck size={13} /> VPS Blindado · senha scrypt · CSRF · anti-força-bruta
+      <div className="nv pc pc-setup is-aberta" role="main" aria-label="Instalação do ZapFlow">
+        <div className="bv-aurora" aria-hidden="true">
+          <i className="bv-mancha bv-mancha-1" />
+          <i className="bv-mancha bv-mancha-2" />
+          <i className="bv-mancha bv-mancha-3" />
+        </div>
+        <div className="bv-pontos" aria-hidden="true" />
+        <div className="pc-fundo" aria-hidden="true">
+          <img src="/primeira-conta/fundo.jpg" alt="" draggable={false} />
+        </div>
+
+        <div className="nv-tudo">
+          <header className="nv-topo">
+            <span className="nv-marca">
+              <ZapFlowLogo size={26} />
+              <b>ZapFlow</b>
+              <span>Instalação</span>
             </span>
-          </aside>
-          <main className="onb-main">
-            <section className="onb-stage">
-              {preview && (
-                <div className="onb-preview-note" role="status">
-                  <strong>Modo visualização.</strong>{' '}
-                  {previewDone
-                    ? 'Tudo certo: numa instalação nova, aqui a conta seria criada e o onboarding seguiria para o WhatsApp. Nada foi salvo.'
-                    : 'É assim que a instalação aparece para quem abre o ZapFlow pela primeira vez. Nada do que você digitar aqui é salvo.'}{' '}
-                  <a href="/">Voltar ao painel</a>
-                </div>
-              )}
-              <p className="onb-kicker mono">{step === 1 ? 'PASSO 1 DE 5 · CONTA ADMIN' : 'PASSO 2 DE 5 · PERFIL DA EMPRESA'}</p>
-              <div className="onb-card auth-in-onb">
-                {step === 1 ? (
-          <form className="auth-form" onSubmit={handleNextStep}>
+            <span className="pc-seguro" title="Sessão HttpOnly, senha com scrypt, proteção CSRF e trava contra força bruta">
+              <ShieldCheck size={15} /> Senha cifrada e sessão protegida
+            </span>
+          </header>
 
-            <div className="auth-head">
-              <h1>Proteja sua instalação</h1>
-              <p>Crie a conta administradora. Depois desta etapa, o cadastro público fica bloqueado permanentemente.</p>
+          <div className="pc-setup-centro">
+            {preview && (
+              <div className="onb-preview-note" role="status">
+                <strong>Modo visualização.</strong>{' '}
+                {previewDone
+                  ? 'Tudo certo: numa instalação nova, aqui a conta seria criada e os primeiros passos começariam. Nada foi salvo.'
+                  : 'É assim que a instalação aparece para quem abre o ZapFlow pela primeira vez. Nada do que você digitar aqui é salvo.'}{' '}
+                <a href="/">Voltar ao painel</a>
+              </div>
+            )}
+
+            <div className="pc-setup-cabeca">
+              <div className="pc-setup-boneco" aria-hidden="true">
+                <Mascote key={step} pose={step === 1 ? 'acena' : 'feliz'} tamanho={92} className="entra" />
+                <span key={`f-${step}`} className="nv-fala">
+                  {step === 1 ? 'Oi! Eu sou o ZapFlow.' : 'Quase lá!'}
+                </span>
+              </div>
+              <h1 key={`t-${step}`} className="nv-titulo">
+                {titulo}
+              </h1>
+              <p key={`p-${step}`} className="nv-desc">
+                {descricao}
+              </p>
             </div>
 
-            {error && <div className="auth-error" role="alert">{error}</div>}
+            <div className="pc-cartao" key={`c-${step}`}>
+              {step === 1 ? (
+                <form className="auth-form" onSubmit={handleNextStep}>
+                  {error && <div className="auth-error" role="alert">{error}</div>}
 
-            <label className="auth-field">
-              <span>Seu nome</span>
-              <input
-                className="input"
-                placeholder="Ex.: Matheus Mongarde"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                autoFocus
-              />
-            </label>
+                  <label className="auth-field">
+                    <span>Seu nome</span>
+                    <input className="input" placeholder="Ex.: Ana Ribeiro" value={name} onChange={(e) => setName(e.target.value)} required autoFocus autoComplete="name" />
+                  </label>
 
-            <label className="auth-field">
-              <span>E-mail de acesso</span>
-              <input
-                className="input"
-                type="email"
-                autoComplete="username"
-                placeholder="voce@suaempresa.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </label>
+                  <label className="auth-field">
+                    <span>E-mail de acesso</span>
+                    <input
+                      className="input"
+                      type="email"
+                      autoComplete="username"
+                      placeholder="voce@suaempresa.com"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      required
+                    />
+                  </label>
 
-            <label className="auth-field">
-              <span>Senha forte (mín. 8 caracteres, letra e número)</span>
-              <div className="auth-pwd-wrap">
-                <input
-                  className="input"
-                  type={showPwd ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  placeholder="Crie uma senha forte"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                />
-                <button
-                  type="button"
-                  className="auth-pwd-eye"
-                  onClick={() => setShowPwd((v) => !v)}
-                  aria-label={showPwd ? 'Ocultar senha' : 'Mostrar senha'}
-                >
-                  {showPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-              </div>
-              {password && (
-                <div className={`auth-strength is-${strength.tone}`}>
-                  <div className="auth-strength-bars">
-                    <i className={strength.score >= 1 ? 'on' : ''} />
-                    <i className={strength.score >= 2 ? 'on' : ''} />
-                    <i className={strength.score >= 3 ? 'on' : ''} />
+                  <div className="auth-grid-2">
+                    <label className="auth-field">
+                      <span>Senha</span>
+                      <div className="auth-pwd-wrap">
+                        <input
+                          className="input"
+                          type={showPwd ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          placeholder="8 ou mais, letras e números"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          required
+                        />
+                        <button type="button" className="auth-pwd-eye" onClick={() => setShowPwd((v) => !v)} aria-label={showPwd ? 'Ocultar senha' : 'Mostrar senha'}>
+                          {showPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </label>
+                    <label className="auth-field">
+                      <span>Repita a senha</span>
+                      <input
+                        className="input"
+                        type={showPwd ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        placeholder="A mesma senha"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        required
+                      />
+                    </label>
                   </div>
-                  <span>Força: {strength.label}</span>
-                </div>
+                  {password && (
+                    <div className={`auth-strength is-${strength.tone}`}>
+                      <div className="auth-strength-bars">
+                        <i className={strength.score >= 1 ? 'on' : ''} />
+                        <i className={strength.score >= 2 ? 'on' : ''} />
+                        <i className={strength.score >= 3 ? 'on' : ''} />
+                      </div>
+                      <span>Força: {strength.label}</span>
+                    </div>
+                  )}
+
+                  <div className="auth-actions-row">
+                    <button type="submit" className="nv-btn nv-btn-acao auth-submit">
+                      Continuar <ArrowRight size={16} />
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form className="auth-form" onSubmit={handleCompleteSetup}>
+                  {error && <div className="auth-error" role="alert">{error}</div>}
+
+                  <div className="auth-grid-2">
+                    <label className="auth-field">
+                      <span>Nome da empresa</span>
+                      <input className="input" placeholder="Ex.: Clínica Prime" value={companyName} onChange={(e) => setCompanyName(e.target.value)} autoFocus />
+                    </label>
+                    <label className="auth-field">
+                      <span>Segmento</span>
+                      <input className="input" placeholder="Ex.: Saúde, Advocacia" value={segment} onChange={(e) => setSegment(e.target.value)} />
+                    </label>
+                  </div>
+
+                  <label className="auth-field">
+                    <span>O que a empresa faz</span>
+                    <textarea className="textarea" rows={2} placeholder="Em uma ou duas frases: o que você vende ou entrega" value={whatWeDo} onChange={(e) => setWhatWeDo(e.target.value)} />
+                  </label>
+
+                  <details className="pc-mais">
+                    <summary>
+                      Como a IA deve atender <small>opcional</small>
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </summary>
+                    <div className="pc-mais-corpo">
+                      <div className="auth-grid-2">
+                        <label className="auth-field">
+                          <span>Para quem você vende</span>
+                          <input className="input" placeholder="O cliente ideal e a dor que resolve" value={whoWeServe} onChange={(e) => setWhoWeServe(e.target.value)} />
+                        </label>
+                        <label className="auth-field">
+                          <span>Tom de voz</span>
+                          <input className="input" placeholder="Ex.: consultivo, direto e humano" value={toneOfVoice} onChange={(e) => setToneOfVoice(e.target.value)} />
+                        </label>
+                      </div>
+                      <div className="auth-grid-2">
+                        <label className="auth-field">
+                          <span>Assuntos proibidos</span>
+                          <input className="input" placeholder="Separe por vírgula" value={blacklist} onChange={(e) => setBlacklist(e.target.value)} />
+                        </label>
+                        <label className="auth-field">
+                          <span>Palavras que você não usa</span>
+                          <input className="input" placeholder="Ex.: querido, promoção relâmpago" value={forbiddenJargon} onChange={(e) => setForbiddenJargon(e.target.value)} />
+                        </label>
+                      </div>
+                    </div>
+                  </details>
+
+                  <label className="auth-terms">
+                    <input type="checkbox" checked={aceitouTermos} onChange={(e) => setAceitouTermos(e.target.checked)} required />
+                    <span>
+                      Li e aceito os{' '}
+                      <a href="/termos-de-uso.html" target="_blank" rel="noreferrer">
+                        Termos de Uso
+                      </a>
+                      . Sei que o WhatsApp por QR (Baileys) não é oficial e que cuido dos dados dos meus clientes (LGPD).
+                    </span>
+                  </label>
+
+                  <div className="auth-actions-row">
+                    <button type="button" className="nv-btn nv-btn-ghost" onClick={() => { setError(''); setStep(1); }} disabled={busy}>
+                      <ArrowLeft size={16} /> Voltar
+                    </button>
+                    <button type="submit" className="nv-btn nv-btn-acao auth-submit" disabled={busy}>
+                      {busy ? 'Criando sua conta…' : 'Criar conta e entrar'} <Check size={16} />
+                    </button>
+                  </div>
+                </form>
               )}
-            </label>
-
-            <label className="auth-field">
-              <span>Confirmar senha</span>
-              <input
-                className="input"
-                type={showPwd ? 'text' : 'password'}
-                autoComplete="new-password"
-                placeholder="Repita a senha"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                required
-              />
-            </label>
-
-            <button type="submit" className="btn btn-acao auth-submit">
-              Continuar para Ficha da Empresa <ArrowRight size={15} />
-            </button>
-          </form>
-        ) : (
-          <form className="auth-form" onSubmit={handleCompleteSetup}>
-
-            <div className="auth-head">
-              <h1>Conte sobre sua empresa</h1>
-              <p>O nome vai direto para a fachada de Sua Operação e todas as regras guiam os agentes no WhatsApp. Você pode editar depois.</p>
             </div>
 
-            {error && <div className="auth-error" role="alert">{error}</div>}
-
-            <div className="auth-grid-2">
-              <label className="auth-field">
-                <span>Nome da empresa</span>
-                <input
-                  className="input"
-                  placeholder="Ex.: Clínica Prime, Studio Aurora…"
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
-                  autoFocus
-                />
-              </label>
-              <label className="auth-field">
-                <span>Segmento / Nicho</span>
-                <input
-                  className="input"
-                  placeholder="Ex.: Saúde, E-commerce, Advocacia…"
-                  value={segment}
-                  onChange={(e) => setSegment(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <label className="auth-field">
-              <span>O que a empresa faz</span>
-              <textarea
-                className="textarea"
-                rows={2}
-                placeholder="Resumo do que você vende ou entrega…"
-                value={whatWeDo}
-                onChange={(e) => setWhatWeDo(e.target.value)}
-              />
-            </label>
-
-            <div className="auth-grid-2">
-              <label className="auth-field">
-                <span>Para quem resolve (ICP)</span>
-                <input
-                  className="input"
-                  placeholder="Quem é o cliente ideal e qual dor resolve"
-                  value={whoWeServe}
-                  onChange={(e) => setWhoWeServe(e.target.value)}
-                />
-              </label>
-              <label className="auth-field">
-                <span>Tom de voz</span>
-                <input
-                  className="input"
-                  placeholder="Ex.: Consultivo, direto e humano"
-                  value={toneOfVoice}
-                  onChange={(e) => setToneOfVoice(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <div className="auth-grid-2">
-              <label className="auth-field">
-                <span>Lista negra (separado por vírgula)</span>
-                <input
-                  className="input"
-                  placeholder="Ex.: política, desconto sem aprovação"
-                  value={blacklist}
-                  onChange={(e) => setBlacklist(e.target.value)}
-                />
-              </label>
-              <label className="auth-field">
-                <span>Jargões que não gosta de usar</span>
-                <input
-                  className="input"
-                  placeholder="Ex.: oi sumiu, querido, promoção relâmpago"
-                  value={forbiddenJargon}
-                  onChange={(e) => setForbiddenJargon(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <label className="auth-terms">
-              <input type="checkbox" checked={aceitouTermos} onChange={(e) => setAceitouTermos(e.target.checked)} required />
-              <span>
-                Li e aceito os{' '}
-                <a href="/termos-de-uso.html" target="_blank" rel="noreferrer">
-                  Termos de Uso
-                </a>
-                . Sei que o Baileys (QR) não é oficial e que sou responsável pelos dados dos meus clientes (LGPD).
+            <div className="nv-passos pc-setup-passos" aria-label={`Passo ${step} de 2`}>
+              <span className={step === 1 ? 'atual' : 'feito'}>
+                <i />
               </span>
-            </label>
-
-            <div className="auth-actions-row">
-              <button type="button" className="btn" onClick={() => setStep(1)} disabled={busy}>
-                <ArrowLeft size={14} /> Voltar
-              </button>
-              <button type="submit" className="btn btn-acao auth-submit" disabled={busy}>
-                <Check size={15} /> {busy ? 'Criando operação…' : 'Criar conta e entrar'}
-              </button>
+              <span className={step === 2 ? 'atual' : ''}>
+                <i />
+              </span>
+              <span className="nv-conta">Passo {step} de 2</span>
             </div>
-          </form>
-                )}
-              </div>
-            </section>
-          </main>
+          </div>
         </div>
       </div>
     );

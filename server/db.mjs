@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,8 +9,186 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-export const DB_PATH = process.env.NODE_ENV === 'test' && process.env.ZAPFLOW_TEST_MEMORY === '1' ? ':memory:' : path.join(DATA_DIR, 'crm.sqlite');
-export const db = new DatabaseSync(DB_PATH);
+export const BANCO_EM_MEMORIA = process.env.NODE_ENV === 'test' && process.env.ZAPFLOW_TEST_MEMORY === '1';
+export const DB_PATH = BANCO_EM_MEMORIA ? ':memory:' : path.join(DATA_DIR, 'crm.sqlite');
+
+// ─── Um banco por unidade ────────────────────────────────────────────────────
+// Cada unidade da rede tem o próprio arquivo SQLite. O `db` que todo o servidor
+// importa não é uma conexão: ele pergunta, a cada uso, qual unidade está sendo
+// atendida agora (AsyncLocalStorage) e repassa a chamada para o banco dela.
+// Assim nenhuma consulta precisa de filtro por unidade, e esquecer um filtro
+// não tem como vazar dado: os dados das outras unidades nem estão no arquivo.
+//
+// A unidade principal é o banco de sempre (data/crm.sqlite). Quem já usava o
+// ZapFlow continua nela sem perceber nada.
+
+const principal = new DatabaseSync(DB_PATH);
+const contextoUnidade = new AsyncLocalStorage();
+// Fuso da operação guardado por unidade (ver operationTimezone).
+const fusoGuardado = new Map();
+let abrirUnidade = null; // (unidadeId) => DatabaseSync; registrado por rede.mjs
+let idPrincipal = null;
+let bootFechado = false;
+const ddlDoBoot = []; // CREATE/ALTER rodados na subida, reaplicados em cada banco de unidade
+const ganchosDeUnidade = []; // funções de esquema e dados iniciais, rodadas em cada banco novo
+const avisosSemUnidade = new Set();
+
+const DDL = /^\s*(?:--[^\n]*\n\s*)*(CREATE|ALTER|PRAGMA)\b/i;
+
+function conexaoAtual() {
+  const st = contextoUnidade.getStore();
+  if (st?.unidadeId && st.unidadeId !== idPrincipal && abrirUnidade) return abrirUnidade(st.unidadeId);
+  if (!st && bootFechado) avisarSemUnidade();
+  return principal;
+}
+
+// Depois da subida, todo acesso ao banco precisa saber de qual unidade é.
+// Se algum caminho escapar sem unidade, ele cai na principal e deixa um aviso
+// no terminal; o teste de isolamento falha se aparecer qualquer aviso.
+function avisarSemUnidade() {
+  const onde = (new Error().stack || '').split('\n').slice(3, 6).map((l) => l.trim()).join(' | ');
+  if (avisosSemUnidade.has(onde)) return;
+  avisosSemUnidade.add(onde);
+  console.warn(`[unidade] acesso ao banco sem unidade definida: ${onde}`);
+}
+
+// Versão da lista de clientes, por banco: sobe a cada gravação na tabela contacts. A tela de
+// Conversas pergunta "mudou?" a cada 4 s e só baixa a lista (que com 10 mil clientes passa de
+// 10 MB) quando mudou de verdade.
+const ESCREVE_CONTATOS = /\b(INSERT|UPDATE|DELETE|REPLACE)\b[\s\S]*?\bcontacts\b/i;
+const versaoContatos = new WeakMap();
+const BOOT_ID = Date.now().toString(36);
+function subirVersao(conn) {
+  versaoContatos.set(conn, (versaoContatos.get(conn) || 0) + 1);
+}
+export function versaoDosContatos() {
+  return `${BOOT_ID}.${versaoContatos.get(conexaoAtual()) || 0}`;
+}
+function vigiarEscrita(conn, stmt) {
+  return new Proxy(stmt, {
+    get(alvo, prop) {
+      const v = alvo[prop];
+      if (prop === 'run')
+        return (...args) => {
+          const r = v.apply(alvo, args);
+          if (r?.changes !== 0) subirVersao(conn);
+          return r;
+        };
+      return typeof v === 'function' ? v.bind(alvo) : v;
+    },
+  });
+}
+
+export const db = new Proxy(
+  {},
+  {
+    get(_alvo, prop) {
+      const conn = conexaoAtual();
+      if (prop === 'exec' && !bootFechado && !contextoUnidade.getStore()) {
+        return (sql) => {
+          if (DDL.test(String(sql))) ddlDoBoot.push(String(sql));
+          if (ESCREVE_CONTATOS.test(String(sql))) subirVersao(conn);
+          return conn.exec(sql);
+        };
+      }
+      if (prop === 'prepare')
+        return (sql, ...resto) => {
+          const st = conn.prepare(sql, ...resto);
+          return ESCREVE_CONTATOS.test(String(sql)) ? vigiarEscrita(conn, st) : st;
+        };
+      if (prop === 'exec')
+        return (sql) => {
+          if (ESCREVE_CONTATOS.test(String(sql))) subirVersao(conn);
+          return conn.exec(sql);
+        };
+      const valor = conn[prop];
+      return typeof valor === 'function' ? valor.bind(conn) : valor;
+    },
+  }
+);
+
+/** Roda `fn` com o banco de uma unidade. Tudo que `fn` fizer depois (await, setTimeout) continua na mesma unidade. */
+export function naUnidade(unidadeId, fn) {
+  return contextoUnidade.run({ unidadeId }, fn);
+}
+
+/** Contexto atual (ou null). O objeto é mutável: o filtro de acesso pode corrigir a unidade da requisição. */
+export function contextoAtual() {
+  return contextoUnidade.getStore() || null;
+}
+
+export function entrarNoContexto(store, fn) {
+  return contextoUnidade.run(store, fn);
+}
+
+/** Guarda o resultado de uma conta pesada durante uma requisição de leitura (GET): o bootstrap
+ *  pedia o mesmo resumo financeiro 3 vezes. Em escrita, ou fora de requisição, sempre recalcula. */
+export function naRequisicao(chave, fn) {
+  const st = contextoUnidade.getStore();
+  if (!st || !st.leitura) return fn();
+  if (!st.memo) st.memo = new Map();
+  if (st.memo.has(chave)) return st.memo.get(chave);
+  const v = fn();
+  st.memo.set(chave, v);
+  return v;
+}
+
+export function unidadeAtualId() {
+  return contextoUnidade.getStore()?.unidadeId || idPrincipal;
+}
+
+export function ehUnidadePrincipal() {
+  return unidadeAtualId() === idPrincipal;
+}
+
+/** rede.mjs informa como abrir o banco de cada unidade e qual é a principal. */
+export function configurarUnidades({ abrir, principalId }) {
+  abrirUnidade = abrir;
+  idPrincipal = principalId;
+}
+
+/**
+ * Registra uma função de esquema/dados iniciais. Ela roda agora (na unidade
+ * principal, durante a subida) e de novo em todo banco de unidade que abrir.
+ */
+export function aoAbrirUnidade(fn) {
+  ganchosDeUnidade.push(fn);
+  return fn();
+}
+
+/** Prepara um banco de unidade recém-aberto: mesmo esquema e mesmos dados iniciais da principal. */
+export function prepararBancoDeUnidade(conn, unidadeId) {
+  conn.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  for (const sql of ddlDoBoot) {
+    try {
+      conn.exec(sql);
+    } catch {}
+  }
+  return contextoUnidade.run({ unidadeId }, () => {
+    for (const fn of ganchosDeUnidade) fn();
+  });
+}
+
+/** Fim da subida: daqui em diante, acesso sem unidade gera aviso. */
+export function fecharBoot() {
+  bootFechado = true;
+}
+
+export function avisosDeAcessoSemUnidade() {
+  return [...avisosSemUnidade];
+}
+
+export const bancoPrincipal = principal;
+
+/**
+ * Pixels, links curtos, webhooks e o MCP chegam sem login. Na unidade principal
+ * a URL continua a mesma de sempre; nas outras ela leva ?u=<unidade>.
+ */
+export function comUnidade(url) {
+  const id = unidadeAtualId();
+  if (!id || id === idPrincipal) return url;
+  return `${url}${String(url).includes('?') ? '&' : '?'}u=${encodeURIComponent(id)}`;
+}
 
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -177,7 +356,8 @@ try { db.exec("ALTER TABLE custom_tools ADD COLUMN sample_input TEXT NOT NULL DE
 try { db.exec("ALTER TABLE proposals ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'proposta'"); } catch {}
 try { db.exec("ALTER TABLE agents ADD COLUMN skills_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
 
-export function getSetting(key, fallback = null) {
+/** Lê a configuração gravada nesta unidade, sem herança. */
+export function getSettingDaUnidade(key, fallback = null) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   if (!row) return fallback;
   try {
@@ -187,27 +367,139 @@ export function getSetting(key, fallback = null) {
   }
 }
 
-export function setSetting(key, value) {
+export function setSettingDaUnidade(key, value) {
+  if (key === 'google_calendar_config') fusoGuardado.clear();
   const serialized = typeof value === 'string' ? value : JSON.stringify(value);
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, serialized);
+}
+
+// Herança de configuração (padrões da empresa): server/padroes.mjs registra quais chaves
+// podem vir da empresa e como ler/gravar. Sem registro, tudo é da unidade, como sempre foi.
+let heranca = null;
+export function definirHerancaDeConfiguracao(h) {
+  heranca = h;
+}
+
+export function getSetting(key, fallback = null) {
+  if (heranca?.chaves.has(key)) return heranca.ler(key, fallback);
+  return getSettingDaUnidade(key, fallback);
+}
+
+export function setSetting(key, value) {
+  if (key === 'google_calendar_config') fusoGuardado.clear();
+  if (heranca?.chaves.has(key) && heranca.gravar(key, value)) return;
+  setSettingDaUnidade(key, value);
 }
 
 // Data "YYYY-MM-DD" no fuso da operação. O servidor costuma rodar em UTC, e
 // toISOString().slice(0, 10) vira o dia seguinte a partir das 21h de Brasília.
 // O fuso é o configurado em Conexões → Agenda (o mesmo da agenda); padrão: São Paulo.
 export const OPERATION_TZ = 'America/Sao_Paulo';
+// O fuso fica guardado por 1 s por unidade: o financeiro chama localDate milhares de vezes por
+// requisição, e cada chamada lia a configuração do banco e criava um Intl novo.
 export function operationTimezone() {
-  const tz = getSetting('google_calendar_config', {})?.automation?.timezone;
+  const chave = unidadeAtualId() || '';
+  const agora = Date.now();
+  const g = fusoGuardado.get(chave);
+  if (g && g.ate > agora) return g.tz;
+  let tz = OPERATION_TZ;
+  const conf = getSetting('google_calendar_config', {})?.automation?.timezone;
   try {
-    if (tz) {
-      new Intl.DateTimeFormat('en-US', { timeZone: tz });
-      return tz;
+    if (conf) {
+      new Intl.DateTimeFormat('en-US', { timeZone: conf });
+      tz = conf;
     }
   } catch {}
-  return OPERATION_TZ;
+  fusoGuardado.set(chave, { tz, ate: agora + 1000 });
+  return tz;
 }
+const formatoDoFuso = new Map();
 export function localDate(d = new Date()) {
-  return new Date(d).toLocaleDateString('en-CA', { timeZone: operationTimezone() });
+  const tz = operationTimezone();
+  let f = formatoDoFuso.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    formatoDoFuso.set(tz, f);
+  }
+  return f.format(new Date(d));
+}
+
+const relogioDoFuso = new Map();
+function partesNoFuso(ms) {
+  const tz = operationTimezone();
+  let f = relogioDoFuso.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    relogioDoFuso.set(tz, f);
+  }
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map((x) => [x.type, Number(x.value)]));
+  return p;
+}
+
+/** Hora (0–23) no fuso da operação. */
+export function horaLocal(d = new Date()) {
+  return partesNoFuso(new Date(d).getTime()).hour % 24;
+}
+
+/**
+ * Instante (ISO em UTC) da meia-noite do dia `dia` (AAAA-MM-DD) no fuso da operação.
+ * Os horários são gravados em UTC: "de hoje" é created_at >= inicioDoDiaLocal(), não LIKE 'AAAA-MM-DD%'.
+ */
+export function inicioDoDiaLocal(dia = localDate()) {
+  const [y, m, d] = String(dia).slice(0, 10).split('-').map(Number);
+  const alvo = Date.UTC(y, m - 1, d);
+  const leitura = (ms) => {
+    const p = partesNoFuso(ms);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second);
+  };
+  // O deslocamento de 12 h antes e 12 h depois cobre o horário de verão. Fica o primeiro instante
+  // que já cai no dia: se a meia-noite não existe (o relógio pula para 01:00), é a 01:00.
+  const candidatos = [alvo - 12 * 3_600_000, alvo + 12 * 3_600_000]
+    .map((ms) => alvo - (leitura(ms) - ms))
+    .filter((t) => leitura(t) >= alvo && leitura(t) < alvo + 86_400_000)
+    .sort((a, b) => a - b);
+  return new Date(candidatos[0] ?? alvo - (leitura(alvo) - alvo)).toISOString();
+}
+
+/** [início, fim) do dia no fuso da operação, em ISO UTC, para comparar com created_at. */
+export function limitesDoDiaLocal(dia = localDate()) {
+  const seguinte = new Date(Date.parse(`${String(dia).slice(0, 10)}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  return [inicioDoDiaLocal(dia), inicioDoDiaLocal(seguinte)];
+}
+
+/**
+ * Marcos do mês no fuso da unidade aberta, em ISO UTC (como os horários são gravados):
+ * início deste mês, início do mês passado, o mesmo instante do mês passado (fimPassado), o fim do mesmo
+ * dia do mês passado (fimDiaPassado) e a meia-noite de hoje.
+ */
+export function marcosDoMes(agora = Date.now()) {
+  const dia = localDate(agora);
+  const [y, m, d] = dia.split('-').map(Number);
+  const p2 = (n) => String(n).padStart(2, '0');
+  const [py, pm] = m === 1 ? [y - 1, 12] : [y, m - 1];
+  const diasNoPassado = new Date(Date.UTC(y, m - 1, 0)).getUTCDate();
+  const meiaNoite = inicioDoDiaLocal(dia);
+  const diaPassado = `${py}-${p2(pm)}-${p2(Math.min(d, diasNoPassado))}`;
+  const [iniDiaPassado, fimDiaPassado] = limitesDoDiaLocal(diaPassado);
+  return {
+    iniMes: inicioDoDiaLocal(`${y}-${p2(m)}-01`),
+    iniPassado: inicioDoDiaLocal(`${py}-${p2(pm)}-01`),
+    fimPassado: new Date(Date.parse(iniDiaPassado) + (agora - Date.parse(meiaNoite))).toISOString(),
+    fimDiaPassado,
+    meiaNoite,
+  };
+}
+
+/**
+ * Dia (AAAA-MM-DD) de um momento, no fuso da operação. Data que já vem pronta passa igual.
+ * Cortar o ISO em UTC (created_at.slice(0, 10)) joga para o dia seguinte das 21h à meia-noite de Brasília.
+ */
+export function localDay(value) {
+  if (value == null || value === '') return localDate();
+  const s = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? s.slice(0, 10) : localDate(d);
 }
 
 export function uid(prefix = 'id') {
@@ -339,6 +631,10 @@ export function seedDefaults() {
     );
   }
 
+  // Clientes, produtos, pedidos e despesas de exemplo só na unidade principal:
+  // unidade nova da rede nasce limpa (e não suja o mapa com clientes de mentira).
+  if (!ehUnidadePrincipal()) return;
+
   // Seed example products (clearly labeled as examples)
   const prodCount = db.prepare('SELECT COUNT(*) as c FROM products').get().c;
   if (prodCount === 0) {
@@ -451,4 +747,4 @@ export function seedDefaults() {
   }
 }
 
-seedDefaults();
+aoAbrirUnidade(seedDefaults);

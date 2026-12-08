@@ -4,7 +4,7 @@
  * Atribuição Multitoque, Funil, Financeiro, Vazamentos e Conversões.
  */
 import crypto from 'node:crypto';
-import { db, getSetting, setSetting, uid } from './db.mjs';
+import { db, getSetting, setSetting, uid, aoAbrirUnidade, naRequisicao, localDate } from './db.mjs';
 
 // ============================================================================
 // 1. SCHEMA SQLITE 3.0 (Compatível e Idempotente)
@@ -556,13 +556,28 @@ export function recordTouchpoint({
   return id;
 }
 
-export function linkVisitorToContact({ visitorId, phone = '', email = '', name = '', contactId = null, provenance = 'sdk_identify' }) {
+export function linkVisitorToContact({ visitorId, phone = '', email = '', name = '', contactId = null, provenance = 'sdk_identify', verificado = true }) {
   let contact = null;
   if (contactId) {
     contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId);
   }
-  const cleanPhone = String(phone || '').replace(/\D/g, '');
-  const cleanEmail = String(email || '').trim().toLowerCase();
+  // Identificação que veio de um site, sem assinatura: qualquer um manda qualquer telefone.
+  // Ela cria lead novo (com o nome marcado como "não conferido"), mas não assume um contato que
+  // já existe: isso vira um item para a equipe conferir no Rastreamento.
+  const cleanPhone = String(phone || '').replace(/\D/g, '').slice(0, 20);
+  const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 120);
+  const cleanName = String(name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 60);
+  if (!verificado && !contact && (cleanPhone || cleanEmail)) {
+    const existente = db.prepare('SELECT id FROM contacts WHERE (? != \'\' AND phone = ?) OR (? != \'\' AND LOWER(email) = ?) LIMIT 1').get(cleanPhone, cleanPhone, cleanEmail, cleanEmail);
+    if (existente) {
+      const ja = db.prepare("SELECT id FROM reconciliation_queue WHERE kind='identity_hint' AND visitor_id=? AND status='open'").get(visitorId);
+      if (!ja) {
+        db.prepare("INSERT INTO reconciliation_queue(id,kind,status,visitor_id,details_json,created_at) VALUES(?,'identity_hint','open',?,?,?)")
+          .run(uid('rec'), visitorId, JSON.stringify({ candidateContacts: [existente.id], nomeInformado: cleanName, origem: 'site sem assinatura' }), new Date().toISOString());
+      }
+      return null;
+    }
+  }
   if (!contact && cleanPhone && cleanEmail) {
     const conflicting = db.prepare('SELECT id FROM contacts WHERE phone=? OR LOWER(email)=? LIMIT 2').all(cleanPhone,cleanEmail);
     if (conflicting.length > 1) {
@@ -583,8 +598,8 @@ export function linkVisitorToContact({ visitorId, phone = '', email = '', name =
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO contacts (id, name, phone, email, stage, niche, deal_value, dossier_json, last_message_at, created_at)
-       VALUES (?, ?, ?, ?, 'novo', 'geral', 0, '{}', ?, ?)`
-    ).run(id, String(name || cleanEmail || cleanPhone).trim(), cleanPhone || `web_${id.slice(-6)}`, cleanEmail, now, now);
+       VALUES (?, ?, ?, ?, 'novo', 'geral', 0, ?, ?, ?)`
+    ).run(id, cleanName || cleanEmail || cleanPhone, cleanPhone || `web_${id.slice(-6)}`, cleanEmail, verificado ? '{}' : JSON.stringify({ nomeNaoConferido: true }), now, now);
     contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
   }
   if (!contact) return null;
@@ -646,10 +661,15 @@ function isOrderPaid(order) {
   return false;
 }
 
-export function computeAttribution({ model = 'last_non_direct', windowDays = 30, halfLifeDays = 7, sinceIso = null, untilIso = null } = {}) {
+export function computeAttribution(opcoes = {}) {
+  return naRequisicao(`atribuicao:${JSON.stringify(opcoes)}`, () => computeAttributionAgora(opcoes));
+}
+
+function computeAttributionAgora({ model = 'last_non_direct', windowDays = 30, halfLifeDays = 7, sinceIso = null, untilIso = null } = {}) {
   const safeModel = ATTRIBUTION_MODELS.includes(model) ? model : 'last_non_direct';
   const orders = db.prepare('SELECT * FROM orders ORDER BY created_at ASC').all().map((r) => ({ ...r }));
-  const contacts = db.prepare('SELECT * FROM contacts').all().map((r) => ({ ...r }));
+  // Daqui o contato só dá o nome: ler as 60 colunas de 10 mil clientes custava meio segundo.
+  const contacts = db.prepare('SELECT id, name FROM contacts').all();
   const touchpoints = db.prepare('SELECT * FROM contact_touchpoints ORDER BY occurred_at ASC').all().map((r) => ({ ...r }));
   const campaigns = db.prepare('SELECT * FROM campaigns').all().map((r) => ({ ...r }));
 
@@ -853,7 +873,7 @@ export function dailyCampaignSeries(campaignId=null,days=30) {
 
 export function campaignChanges(series) {
   const groups = Map.groupBy(series,r=>r.campaign_id+'|'+r.currency);
-  const today = new Date().toISOString().slice(0,10);
+  const today = localDate();
   const cutoff = n => new Date(Date.parse(today)-n*86400000).toISOString().slice(0,10);
   const results=[];
   for (const rows of groups.values()) {
@@ -925,7 +945,11 @@ export function getCampaignSpendAndPlatformMetrics(campaignId) {
   };
 }
 
-export function buildCampaignFinancialMetrics({ model = 'last_non_direct', windowDays = 30, provider = null, status = null, campaignId = null } = {}) {
+export function buildCampaignFinancialMetrics(opcoes = {}) {
+  return naRequisicao(`metricas-campanha:${JSON.stringify(opcoes)}`, () => buildCampaignFinancialMetricsAgora(opcoes));
+}
+
+function buildCampaignFinancialMetricsAgora({ model = 'last_non_direct', windowDays = 30, provider = null, status = null, campaignId = null } = {}) {
   const campaigns = db.prepare('SELECT * FROM campaigns ORDER BY updated_at DESC').all().map((r) => ({ ...r }));
   const filtered = campaigns.filter((c) => {
     if (campaignId && c.id !== campaignId) return false;
@@ -936,9 +960,10 @@ export function buildCampaignFinancialMetrics({ model = 'last_non_direct', windo
 
   const attr = computeAttribution({ model, windowDays });
   const attrMap = new Map(attr.byCampaign.filter((x) => x.campaignId).map((x) => [x.campaignId, x]));
-  const contacts = db.prepare('SELECT * FROM contacts').all().map((r) => ({ ...r }));
-  const contactById = new Map(contacts.map((c) => [c.id, c]));
-  const proposals = db.prepare('SELECT * FROM proposals').all().map((r) => ({ ...r }));
+  // Daqui o contato só dá a etapa, e a proposta só o cliente: sem ler as 60 colunas de todos.
+  const contactById = new Map(db.prepare('SELECT id, stage FROM contacts').all().map((c) => [c.id, c]));
+  const propostasPorCliente = new Map();
+  for (const p of db.prepare('SELECT id, contact_id FROM proposals').all()) propostasPorCliente.set(p.contact_id, (propostasPorCliente.get(p.contact_id) || 0) + 1);
 
   return filtered.map((c) => {
     const pm = getCampaignSpendAndPlatformMetrics(c.id);
@@ -956,7 +981,7 @@ export function buildCampaignFinancialMetrics({ model = 'last_non_direct', windo
       const st = contactById.get(id)?.stage;
       return ['proposta', 'reuniao', 'fechado'].includes(st);
     }).length;
-    const campProposals = proposals.filter((p) => leadIds.includes(p.contact_id));
+    const campProposals = { length: [...new Set(leadIds)].reduce((n, id) => n + (propostasPorCliente.get(id) || 0), 0) };
     const att = attrMap.get(c.id) || {
       attributedOrders: 0,
       attributedRevenue: 0,
@@ -1041,14 +1066,11 @@ export function buildInvestigableFunnel({ campaignId = null, model = 'last_non_d
   const leadIdSet = new Set();
   for (const c of camps) for (const id of c.contactIds) leadIdSet.add(id);
   const leadIds = [...leadIdSet];
-  const allContacts = db.prepare('SELECT * FROM contacts').all();
+  // Só as colunas que o funil usa, e das mensagens só "a equipe já respondeu?" (antes lia as 200 mil).
+  const allContacts = db.prepare('SELECT id, name, phone, stage, origin_source, origin_ref FROM contacts').all();
   const contactById = new Map(allContacts.map((c) => [c.id, c]));
   const contacts = allContacts.filter((c) => (campaignId ? leadIdSet.has(c.id) : true));
-  const messagesByContact = new Map();
-  for (const m of db.prepare('SELECT contact_id, sender, created_at FROM messages ORDER BY created_at ASC').all()) {
-    if (!messagesByContact.has(m.contact_id)) messagesByContact.set(m.contact_id, []);
-    messagesByContact.get(m.contact_id).push(m);
-  }
+  const atendidos = new Set(db.prepare("SELECT DISTINCT contact_id FROM messages WHERE COALESCE(sender, '') != 'client'").all().map((r) => r.contact_id));
   const ordersAll = db.prepare('SELECT * FROM orders').all();
   const ordersByContact = new Map();
   for (const o of ordersAll) {
@@ -1073,7 +1095,7 @@ export function buildInvestigableFunnel({ campaignId = null, model = 'last_non_d
         };
       });
 
-  const attendedIds = leadIds.filter((id) => (messagesByContact.get(id) || []).some((m) => m.sender !== 'client'));
+  const attendedIds = leadIds.filter((id) => atendidos.has(id));
   const qualifiedIds = leadIds.filter((id) => {
     const c = contactById.get(id);
     return c && ['qualificacao', 'proposta', 'reuniao', 'fechado'].includes(c.stage);
@@ -1089,7 +1111,7 @@ export function buildInvestigableFunnel({ campaignId = null, model = 'last_non_d
   // Camada real de toda a base do CRM (para investigação mesmo antes de conectar mídia paga)
   const baseIds = contacts.map((c) => c.id);
   const baseWithOriginIds = contacts.filter((c) => Boolean(c.origin_source || c.origin_ref)).map((c) => c.id);
-  const baseAttendedIds = baseIds.filter((id) => (messagesByContact.get(id) || []).some((m) => m.sender !== 'client'));
+  const baseAttendedIds = baseIds.filter((id) => atendidos.has(id));
   const baseQualifiedIds = contacts.filter((c) => ['qualificacao', 'proposta', 'reuniao', 'fechado'].includes(c.stage)).map((c) => c.id);
   const baseProposalIds = contacts.filter((c) => ['proposta', 'reuniao', 'fechado'].includes(c.stage)).map((c) => c.id);
   const baseBuyerIds = baseIds.filter((id) => (ordersByContact.get(id) || []).length > 0);
@@ -1109,38 +1131,52 @@ export function buildInvestigableFunnel({ campaignId = null, model = 'last_non_d
     observedLayer: [
       { id: 'zf_clicks', label: 'Cliques Rastreados', count: zfClicks, source: 'zapflow_observed', clickable: false },
       { id: 'visits', label: 'Visitas SDK', count: visits, source: 'zapflow_observed', clickable: false },
-      { id: 'leads', label: 'Leads Atribuídos', count: leadIds.length, costAccumulated: leadIds.length > 0 && totalSpend > 0 ? Number((totalSpend / leadIds.length).toFixed(2)) : null, contactIds: leadIds, contacts: serializeContacts(leadIds), source: 'crm_observed', clickable: leadIds.length > 0 },
-      { id: 'attended', label: 'Com Atendimento', count: attendedIds.length, rateFromPrev: leadIds.length > 0 ? Number(((attendedIds.length / leadIds.length) * 100).toFixed(1)) : null, contactIds: attendedIds, contacts: serializeContacts(attendedIds), source: 'crm_observed', clickable: attendedIds.length > 0 },
-      { id: 'qualified', label: 'Qualificados', count: qualifiedIds.length, rateFromPrev: attendedIds.length > 0 ? Number(((qualifiedIds.length / attendedIds.length) * 100).toFixed(1)) : null, contactIds: qualifiedIds, contacts: serializeContacts(qualifiedIds), source: 'crm_observed', clickable: qualifiedIds.length > 0 },
-      { id: 'proposal', label: 'Proposta / Reunião', count: proposalIds.length, rateFromPrev: qualifiedIds.length > 0 ? Number(((proposalIds.length / qualifiedIds.length) * 100).toFixed(1)) : null, contactIds: proposalIds, contacts: serializeContacts(proposalIds), source: 'crm_observed', clickable: proposalIds.length > 0 },
+      { id: 'leads', label: 'Leads Atribuídos', count: leadIds.length, costAccumulated: leadIds.length > 0 && totalSpend > 0 ? Number((totalSpend / leadIds.length).toFixed(2)) : null, contactIds: leadIds.slice(0, 50), contacts: serializeContacts(leadIds.slice(0, 50)), source: 'crm_observed', clickable: leadIds.length > 0 },
+      { id: 'attended', label: 'Com Atendimento', count: attendedIds.length, rateFromPrev: leadIds.length > 0 ? Number(((attendedIds.length / leadIds.length) * 100).toFixed(1)) : null, contactIds: attendedIds.slice(0, 50), contacts: serializeContacts(attendedIds.slice(0, 50)), source: 'crm_observed', clickable: attendedIds.length > 0 },
+      { id: 'qualified', label: 'Qualificados', count: qualifiedIds.length, rateFromPrev: attendedIds.length > 0 ? Number(((qualifiedIds.length / attendedIds.length) * 100).toFixed(1)) : null, contactIds: qualifiedIds.slice(0, 50), contacts: serializeContacts(qualifiedIds.slice(0, 50)), source: 'crm_observed', clickable: qualifiedIds.length > 0 },
+      { id: 'proposal', label: 'Proposta / Reunião', count: proposalIds.length, rateFromPrev: qualifiedIds.length > 0 ? Number(((proposalIds.length / qualifiedIds.length) * 100).toFixed(1)) : null, contactIds: proposalIds.slice(0, 50), contacts: serializeContacts(proposalIds.slice(0, 50)), source: 'crm_observed', clickable: proposalIds.length > 0 },
       { id: 'sales', label: 'Vendas Atribuídas', count: Number(salesCount.toFixed(2)), rateFromPrev: leadIds.length > 0 ? Number(((salesCount / leadIds.length) * 100).toFixed(1)) : null, source: 'crm_observed', clickable: false },
       { id: 'paid', label: 'Receita Recebida', count: receivedRevenue, isCurrency: true, source: 'financial_observed', clickable: false },
       { id: 'repeat', label: 'Recompras', count: Number(repeatPurchases.toFixed(2)), source: 'crm_observed', clickable: false },
     ],
     baseLayer: [
-      { id: 'base_total', label: 'Contatos na Base', count: baseIds.length, contactIds: baseIds, contacts: serializeContacts(baseIds), source: 'crm_base', clickable: baseIds.length > 0 },
-      { id: 'base_origin', label: 'Com Origem', count: baseWithOriginIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseWithOriginIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseWithOriginIds, contacts: serializeContacts(baseWithOriginIds), source: 'crm_base', clickable: baseWithOriginIds.length > 0 },
-      { id: 'base_attended', label: 'Com Atendimento', count: baseAttendedIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseAttendedIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseAttendedIds, contacts: serializeContacts(baseAttendedIds), source: 'crm_base', clickable: baseAttendedIds.length > 0 },
-      { id: 'base_qualified', label: 'Qualificados', count: baseQualifiedIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseQualifiedIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseQualifiedIds, contacts: serializeContacts(baseQualifiedIds), source: 'crm_base', clickable: baseQualifiedIds.length > 0 },
-      { id: 'base_proposal', label: 'Proposta / Reunião', count: baseProposalIds.length, rateFromPrev: baseQualifiedIds.length > 0 ? Number(((baseProposalIds.length / baseQualifiedIds.length) * 100).toFixed(1)) : null, contactIds: baseProposalIds, contacts: serializeContacts(baseProposalIds), source: 'crm_base', clickable: baseProposalIds.length > 0 },
-      { id: 'base_orders', label: 'Com Pedido', count: baseBuyerIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseBuyerIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseBuyerIds, contacts: serializeContacts(baseBuyerIds), source: 'crm_base', clickable: baseBuyerIds.length > 0 },
+      { id: 'base_total', label: 'Contatos na Base', count: baseIds.length, contactIds: baseIds.slice(0, 50), contacts: serializeContacts(baseIds.slice(0, 50)), source: 'crm_base', clickable: baseIds.length > 0 },
+      { id: 'base_origin', label: 'Com Origem', count: baseWithOriginIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseWithOriginIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseWithOriginIds.slice(0, 50), contacts: serializeContacts(baseWithOriginIds.slice(0, 50)), source: 'crm_base', clickable: baseWithOriginIds.length > 0 },
+      { id: 'base_attended', label: 'Com Atendimento', count: baseAttendedIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseAttendedIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseAttendedIds.slice(0, 50), contacts: serializeContacts(baseAttendedIds.slice(0, 50)), source: 'crm_base', clickable: baseAttendedIds.length > 0 },
+      { id: 'base_qualified', label: 'Qualificados', count: baseQualifiedIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseQualifiedIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseQualifiedIds.slice(0, 50), contacts: serializeContacts(baseQualifiedIds.slice(0, 50)), source: 'crm_base', clickable: baseQualifiedIds.length > 0 },
+      { id: 'base_proposal', label: 'Proposta / Reunião', count: baseProposalIds.length, rateFromPrev: baseQualifiedIds.length > 0 ? Number(((baseProposalIds.length / baseQualifiedIds.length) * 100).toFixed(1)) : null, contactIds: baseProposalIds.slice(0, 50), contacts: serializeContacts(baseProposalIds.slice(0, 50)), source: 'crm_base', clickable: baseProposalIds.length > 0 },
+      { id: 'base_orders', label: 'Com Pedido', count: baseBuyerIds.length, rateFromPrev: baseIds.length > 0 ? Number(((baseBuyerIds.length / baseIds.length) * 100).toFixed(1)) : null, contactIds: baseBuyerIds.slice(0, 50), contacts: serializeContacts(baseBuyerIds.slice(0, 50)), source: 'crm_base', clickable: baseBuyerIds.length > 0 },
       { id: 'base_revenue', label: 'Receita CRM', count: baseNetRevenue, isCurrency: true, source: 'financial_observed', clickable: false },
       { id: 'base_received', label: 'Recebida', count: baseReceivedRevenue, isCurrency: true, source: 'financial_observed', clickable: false },
-      { id: 'base_repeat', label: 'Recompras', count: baseRepeatIds.length, contactIds: baseRepeatIds, contacts: serializeContacts(baseRepeatIds), source: 'crm_base', clickable: baseRepeatIds.length > 0 },
+      { id: 'base_repeat', label: 'Recompras', count: baseRepeatIds.length, contactIds: baseRepeatIds.slice(0, 50), contacts: serializeContacts(baseRepeatIds.slice(0, 50)), source: 'crm_base', clickable: baseRepeatIds.length > 0 },
     ],
   };
 }
 
-export function detectRevenueLeakage({ campaignId = null, responseSlaMinutes = 30 } = {}) {
+export function detectRevenueLeakage(opcoes = {}) {
+  return naRequisicao(`vazamentos:${JSON.stringify(opcoes)}`, () => detectRevenueLeakageAgora(opcoes));
+}
+
+// Lê só os clientes que estão em alguma campanha (antes lia todos os clientes, todas as
+// propostas e TODAS as mensagens da unidade a cada chamada).
+function detectRevenueLeakageAgora({ campaignId = null, responseSlaMinutes = 30 } = {}) {
   const camps = buildCampaignFinancialMetrics({ campaignId });
-  const contacts = db.prepare('SELECT * FROM contacts').all();
-  const contactById = new Map(contacts.map((c) => [c.id, c]));
-  const proposals = db.prepare('SELECT * FROM proposals').all();
-  const messages = db.prepare('SELECT contact_id, sender, agent_name, created_at FROM messages ORDER BY created_at ASC').all();
+  const ids = [...new Set(camps.flatMap((c) => c.contactIds || []))];
+  const contactById = new Map();
   const msgsByContact = new Map();
-  for (const m of messages) {
-    if (!msgsByContact.has(m.contact_id)) msgsByContact.set(m.contact_id, []);
-    msgsByContact.get(m.contact_id).push(m);
+  const propsByContact = new Map();
+  for (let i = 0; i < ids.length; i += 500) {
+    const lote = ids.slice(i, i + 500);
+    const ph = lote.map(() => '?').join(',');
+    for (const c of db.prepare(`SELECT id, name, stage, deal_value FROM contacts WHERE id IN (${ph})`).all(...lote)) contactById.set(c.id, c);
+    for (const m of db.prepare(`SELECT contact_id, sender, agent_name, created_at FROM messages WHERE contact_id IN (${ph}) ORDER BY created_at ASC`).all(...lote)) {
+      if (!msgsByContact.has(m.contact_id)) msgsByContact.set(m.contact_id, []);
+      msgsByContact.get(m.contact_id).push(m);
+    }
+    for (const p of db.prepare(`SELECT * FROM proposals WHERE contact_id IN (${ph})`).all(...lote)) {
+      if (!propsByContact.has(p.contact_id)) propsByContact.set(p.contact_id, []);
+      propsByContact.get(p.contact_id).push(p);
+    }
   }
 
   const leakages = [];
@@ -1168,7 +1204,7 @@ export function detectRevenueLeakage({ campaignId = null, responseSlaMinutes = 3
         }
       }
 
-      const ctProps = proposals.filter((p) => p.contact_id === ct.id && p.status === 'sent');
+      const ctProps = (propsByContact.get(ct.id) || []).filter((p) => p.status === 'sent');
       if (ctProps.length > 0 && ct.stage !== 'fechado') {
         stalledProposals.push({
           id: ct.id,
@@ -1398,14 +1434,62 @@ export function simulateBudgetReallocation({ totalBudget = null, model = 'last_n
 // ============================================================================
 // 6. JORNADAS DINÂMICAS CORRIGIDAS (SOMENTE EVENTOS REAIS)
 // ============================================================================
+/**
+ * Pastas "Origens da Base": a origem de cada cliente (primeiro toque, senão o último, senão a cadastrada) contada na base
+ * inteira, com receita e pedidos, e uma amostra para a lista. Antes saía das 40 jornadas mais recentes,
+ * e com base grande a pasta dizia "40 contatos".
+ */
+export function resumoDasOrigens({ amostra = 12 } = {}) {
+  const origem = new Map();
+  for (const t of db.prepare("SELECT contact_id, source FROM contact_touchpoints ORDER BY occurred_at ASC").all()) {
+    const o = origem.get(t.contact_id);
+    if (!o) origem.set(t.contact_id, { primeira: t.source || '', ultima: t.source || '' });
+    else o.ultima = t.source || '';
+  }
+  const pedidos = new Map();
+  for (const o of db.prepare('SELECT * FROM orders WHERE contact_id IS NOT NULL').all()) {
+    const p = pedidos.get(o.contact_id) || { receita: 0, qtd: 0 };
+    p.receita += getOrderNetRevenue(o);
+    p.qtd += 1;
+    pedidos.set(o.contact_id, p);
+  }
+  const pastas = new Map();
+  for (const c of db.prepare('SELECT id, name, phone, stage, origin_source FROM contacts ORDER BY COALESCE(last_message_at, created_at) DESC').all()) {
+    const o = origem.get(c.id);
+    // Sem toque rastreado, vale a origem cadastrada no cliente (a mesma do funil "Com origem").
+    const raw = String(o?.primeira || o?.ultima || c.origin_source || '');
+    const key = raw ? raw.toLowerCase() : '__direct__';
+    const p = pedidos.get(c.id);
+    const pasta = pastas.get(key) || { key, source: raw, total: 0, revenue: 0, sales: 0, items: [] };
+    pasta.total += 1;
+    pasta.revenue += p?.receita || 0;
+    pasta.sales += p?.qtd || 0;
+    if (pasta.items.length < amostra) pasta.items.push({ contactId: c.id, name: c.name, phone: c.phone, stage: c.stage, netRevenue: Number((p?.receita || 0).toFixed(2)) });
+    pastas.set(key, pasta);
+  }
+  return [...pastas.values()].map((p) => ({ ...p, revenue: Number(p.revenue.toFixed(2)) })).sort((a, b) => b.total - a.total);
+}
+
 export function buildDynamicJourneys({ limit = 40, campaignId = null } = {}) {
-  const contacts = db.prepare('SELECT * FROM contacts ORDER BY created_at DESC').all();
+  // Duas etapas: primeiro acha quais jornadas entram (as de atividade mais recente), depois monta só
+  // essas. Antes montava a jornada da base inteira, com todas as mensagens na memória, para mostrar 40.
+  const contacts = db.prepare('SELECT id, created_at FROM contacts ORDER BY created_at DESC').all();
   const tpsAll = db.prepare('SELECT * FROM contact_touchpoints ORDER BY occurred_at ASC').all();
   const eventsAll = db.prepare('SELECT * FROM tracking_events WHERE is_test = 0 AND contact_id IS NOT NULL ORDER BY created_at ASC').all();
   const ordersAll = db.prepare('SELECT * FROM orders ORDER BY created_at ASC').all();
   const proposalsAll = db.prepare('SELECT * FROM proposals ORDER BY created_at ASC').all();
   const meetingsAll = db.prepare('SELECT * FROM meetings ORDER BY scheduled_at ASC').all();
-  const msgsAll = db.prepare('SELECT contact_id, sender, agent_name, body, created_at FROM messages ORDER BY created_at ASC').all();
+  // Da conversa a jornada só usa a primeira mensagem do cliente e a primeira da equipe.
+  const primeiras = new Map(
+    db
+      .prepare(
+        `SELECT contact_id, MIN(CASE WHEN sender = 'client' THEN created_at END) AS cliente,
+                MIN(CASE WHEN COALESCE(sender, '') != 'client' THEN created_at END) AS equipe
+         FROM messages GROUP BY contact_id`
+      )
+      .all()
+      .map((r) => [r.contact_id, r])
+  );
 
   const group = (arr, keyFn) => {
     const m = new Map();
@@ -1422,17 +1506,45 @@ export function buildDynamicJourneys({ limit = 40, campaignId = null } = {}) {
   const ordByC = group(ordersAll, (x) => x.contact_id);
   const propByC = group(proposalsAll, (x) => x.contact_id);
   const mtgByC = group(meetingsAll, (x) => x.contact_id);
-  const msgByC = group(msgsAll, (x) => x.contact_id);
 
-  const journeys = [];
+  // A última atividade é o passo mais tarde da jornada (a mesma conta de quando os passos são montados).
+  const maisTarde = (a, b) => (!b ? a : !a || String(b).localeCompare(String(a)) > 0 ? b : a);
+  const candidatos = [];
   for (const c of contacts) {
     const tps = tpByC.get(c.id) || [];
     if (campaignId && !tps.some((t) => t.campaign_id === campaignId)) continue;
     const evs = evByC.get(c.id) || [];
+    let ultima = null;
+    for (const tp of tps) ultima = maisTarde(ultima, tp.occurred_at);
+    for (const ev of evs.slice(0, 10)) ultima = maisTarde(ultima, ev.created_at);
+    if (!tps.length && !evs.length) ultima = maisTarde(ultima, c.created_at);
+    const pm = primeiras.get(c.id);
+    if (pm) ultima = maisTarde(maisTarde(ultima, pm.cliente), pm.equipe);
+    for (const m of mtgByC.get(c.id) || []) ultima = maisTarde(ultima, m.scheduled_at);
+    for (const p of propByC.get(c.id) || []) ultima = maisTarde(ultima, p.created_at);
+    for (const o of ordByC.get(c.id) || []) {
+      ultima = maisTarde(ultima, o.created_at);
+      if (isOrderPaid(o) && o.paid_at) ultima = maisTarde(ultima, o.paid_at);
+      if (Number(o.refunded_amount || 0) > 0) ultima = maisTarde(ultima, o.refunded_at || o.created_at);
+    }
+    candidatos.push({ id: c.id, lastActivityAt: ultima || c.created_at });
+  }
+  const escolhidos = candidatos.sort((a, b) => String(b.lastActivityAt).localeCompare(String(a.lastActivityAt))).slice(0, limit);
+
+  const lerContato = db.prepare('SELECT * FROM contacts WHERE id = ?');
+  const primeiraDoCliente = db.prepare("SELECT contact_id, sender, agent_name, body, created_at FROM messages WHERE contact_id = ? AND sender = 'client' ORDER BY created_at ASC LIMIT 1");
+  const primeiraDaEquipe = db.prepare("SELECT contact_id, sender, agent_name, body, created_at FROM messages WHERE contact_id = ? AND COALESCE(sender, '') != 'client' ORDER BY created_at ASC LIMIT 1");
+
+  const journeys = [];
+  for (const { id } of escolhidos) {
+    const c = lerContato.get(id);
+    if (!c) continue;
+    const tps = tpByC.get(c.id) || [];
+    const evs = evByC.get(c.id) || [];
     const ords = ordByC.get(c.id) || [];
     const props = propByC.get(c.id) || [];
     const mtgs = mtgByC.get(c.id) || [];
-    const msgs = msgByC.get(c.id) || [];
+    const msgs = [primeiraDoCliente.get(c.id), primeiraDaEquipe.get(c.id)].filter(Boolean);
 
     const steps = [];
     // 1. Touchpoints reais (somente se existirem!)
@@ -1535,9 +1647,7 @@ export function buildDynamicJourneys({ limit = 40, campaignId = null } = {}) {
     });
   }
 
-  return journeys
-    .sort((a, b) => String(b.lastActivityAt).localeCompare(String(a.lastActivityAt)))
-    .slice(0, limit);
+  return journeys;
 }
 
 // ============================================================================
@@ -1628,10 +1738,11 @@ export function enqueueCommercialConversion({
   return { ok: true, id, dedupId, clickIdType, hasClickId: Boolean(clickIdValue) };
 }
 
-export function universalSdkSource({ publicBaseUrl, siteKey, consentMode = true }) {
+export function universalSdkSource({ publicBaseUrl, siteKey, consentMode = true, collectPath = '/t/collect' }) {
   return `/*! ZapFlow Universal Tracking SDK v3.0 — Não bloqueante, com consentimento e minimização de dados */
 (function(w,d){
   var BASE=${JSON.stringify(publicBaseUrl)};
+  var COLLECT=${JSON.stringify(collectPath)};
   var KEY=${JSON.stringify(siteKey)};
   var CONSENT_REQ=${JSON.stringify(Boolean(consentMode))};
   var K_VIS="zf_vid_v3",K_SES="zf_sid_v3",K_UTM="zf_acq_v3";
@@ -1662,7 +1773,7 @@ export function universalSdkSource({ publicBaseUrl, siteKey, consentMode = true 
     // Sem sendBeacon: ele sempre manda cookie, e no site do cliente (outra origem) o navegador
     // descarta o envio porque o /t/collect não libera credenciais. O beacon ainda devolvia true,
     // então nada chegava. fetch com keepalive sobrevive à saída da página do mesmo jeito.
-    fetch(BASE+"/t/collect",{method:"POST",mode:"cors",credentials:"omit",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),keepalive:true}).catch(function(){});
+    fetch(BASE+COLLECT,{method:"POST",mode:"cors",credentials:"omit",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),keepalive:true}).catch(function(){});
   }
   w.ZapFlowTrack={
     grantConsent:function(){if(consentGranted)return;consentGranted=true;acq=captureAcq();send("session_started");send("page_view")},
@@ -1681,4 +1792,4 @@ export function universalSdkSource({ publicBaseUrl, siteKey, consentMode = true 
 }
 
 // Executa migração idempotente ao carregar o módulo
-migrateLegacyTrackingToV3();
+aoAbrirUnidade(migrateLegacyTrackingToV3);

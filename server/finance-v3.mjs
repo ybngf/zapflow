@@ -6,11 +6,9 @@
  * Precisão monetária: todos os valores armazenados e agregados em centavos inteiros.
  */
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
+import { gradeDoXlsx } from './tracking-importer.mjs';
 import path from 'node:path';
-import { db, localDate, uid } from './db.mjs';
+import { db, localDate, localDay, uid, aoAbrirUnidade, naRequisicao } from './db.mjs';
 import {
   fromCents,
   getAgentProfitability,
@@ -260,7 +258,7 @@ export function migrateLegacyFinanceToV3() {
     const isPaid = o.payment_status === 'paid' || Boolean(o.paid_at);
     const paidCents = isPaid ? Math.max(0, amountCents - refundedCents) : 0;
     const status = refundedCents >= amountCents && amountCents > 0 ? 'refunded' : isPaid ? 'paid' : 'pending';
-    const dt = String(o.created_at || now).slice(0, 10);
+    const dt = diaDaOperacao(o.created_at || now);
     db.prepare(
       `INSERT INTO fin_entries
        (id, entry_type, status, title, description, category_id, category_name, cost_type, account_id, contact_id, order_id, origin_type, origin_ref_id,
@@ -291,7 +289,7 @@ export function migrateLegacyFinanceToV3() {
     const exists = db.prepare("SELECT id FROM fin_entries WHERE origin_type = 'legacy_expense' AND origin_ref_id = ?").get(e.id);
     if (exists) continue;
     const amountCents = toCents(e.amount || 0);
-    const dt = String(e.created_at || now).slice(0, 10);
+    const dt = diaDaOperacao(e.created_at || now);
     db.prepare(
       `INSERT INTO fin_entries
        (id, entry_type, status, title, description, category_name, cost_type, account_id, origin_type, origin_ref_id,
@@ -330,7 +328,7 @@ export function syncOrderToFinance(order) {
     );
     return existing.id;
   }
-  const dt = String(order.created_at || now).slice(0, 10);
+  const dt = diaDaOperacao(order.created_at || now);
   const id = uid('fent');
   db.prepare(
     `INSERT INTO fin_entries
@@ -362,7 +360,7 @@ export function syncLegacyExpenseToFinance(exp) {
   const exists = db.prepare("SELECT id FROM fin_entries WHERE origin_type = 'legacy_expense' AND origin_ref_id = ?").get(exp.id);
   if (exists) return exists.id;
   const now = new Date().toISOString();
-  const dt = String(exp.created_at || now).slice(0, 10);
+  const dt = diaDaOperacao(exp.created_at || now);
   const amountCents = toCents(exp.amount || 0);
   const id = uid('fent');
   db.prepare(
@@ -372,6 +370,20 @@ export function syncLegacyExpenseToFinance(exp) {
      VALUES (?, 'expense', 'paid', ?, '', ?, 'operational', 'acc_main', 'legacy_expense', ?, ?, ?, 'BRL', 1, ?, ?, ?, 'expense_sync', ?, ?)`
   ).run(id, exp.title, exp.category || 'Operacional', exp.id, amountCents, amountCents, dt, dt, exp.created_at || now, exp.created_at || now, now);
   return id;
+}
+
+// Dia (YYYY-MM-DD) de um momento, no fuso da operação. Datas e horas ficam
+// gravadas em UTC; cortar o texto com slice(0, 10) jogava tudo que acontece
+// depois das 21h de Brasília para o dia seguinte, e a venda sumia do painel
+// até a meia-noite. Data pura ("2026-12-06") já é o dia e passa direto.
+function diaDaOperacao(valor) {
+  const s = String(valor || '').trim();
+  if (!s) return localDate();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  // "2026-12-06 23:10:00" do SQLite, sem fuso, é UTC.
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/.test(s) ? `${s.replace(' ', 'T')}Z` : s;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? s.slice(0, 10) : localDate(d);
 }
 
 function addMonths(dateStr, months, fixedDay = null) {
@@ -615,7 +627,7 @@ export function createAccountTransfer({ fromAccountId, toAccountId, amount, amou
   if (cents <= 0) throw new Error('Valor da transferência deve ser maior que zero.');
 
   const now = new Date().toISOString();
-  const dt = String(date || now).slice(0, 10);
+  const dt = diaDaOperacao(date || now);
   const groupId = uid('trf');
   const outId = uid('fent');
   const inId = uid('fent');
@@ -1009,26 +1021,37 @@ export function getClientProfitability({ days = 90 } = {}) {
   const contacts = db.prepare('SELECT id, name, stage, origin_source FROM contacts').all();
   const rows = [];
 
-  for (const c of contacts) {
-    const incCents =
-      db
-        .prepare("SELECT COALESCE(SUM(amount_cents - discount_cents - refunded_cents), 0) as s FROM fin_entries WHERE entry_type = 'income' AND contact_id = ? AND status != 'canceled'")
-        .get(c.id)?.s || 0;
-    const recCents =
-      db
-        .prepare("SELECT COALESCE(SUM(paid_cents - refunded_cents), 0) as s FROM fin_entries WHERE entry_type = 'income' AND contact_id = ? AND status != 'canceled'")
-        .get(c.id)?.s || 0;
-    const expCents =
-      db
-        .prepare("SELECT COALESCE(SUM(amount_cents - discount_cents - refunded_cents), 0) as s FROM fin_entries WHERE entry_type = 'expense' AND contact_id = ? AND status != 'canceled'")
-        .get(c.id)?.s || 0;
-    const ai = db
+  // Duas consultas agrupadas em vez de quatro por cliente (com 10 mil clientes eram 40 mil consultas).
+  const fin = new Map(
+    db
       .prepare(
-        `SELECT COUNT(*) as calls, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens,
-                COALESCE(SUM(COALESCE(confirmed_cost_brl_micro, estimated_cost_brl_micro, 0)), 0) as m
-         FROM ai_usage_events WHERE contact_id = ? AND created_at >= ?`
+        `SELECT contact_id,
+                COALESCE(SUM(CASE WHEN entry_type = 'income' THEN amount_cents - discount_cents - refunded_cents END), 0) AS inc,
+                COALESCE(SUM(CASE WHEN entry_type = 'income' THEN paid_cents - refunded_cents END), 0) AS rec,
+                COALESCE(SUM(CASE WHEN entry_type = 'expense' THEN amount_cents - discount_cents - refunded_cents END), 0) AS exp
+         FROM fin_entries WHERE contact_id IS NOT NULL AND status != 'canceled' GROUP BY contact_id`
       )
-      .get(c.id, since);
+      .all()
+      .map((r) => [r.contact_id, r])
+  );
+  const ias = new Map(
+    db
+      .prepare(
+        `SELECT contact_id, COUNT(*) as calls, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens,
+                COALESCE(SUM(COALESCE(confirmed_cost_brl_micro, estimated_cost_brl_micro, 0)), 0) as m
+         FROM ai_usage_events WHERE contact_id IS NOT NULL AND created_at >= ? GROUP BY contact_id`
+      )
+      .all(since)
+      .map((r) => [r.contact_id, r])
+  );
+
+  for (const c of contacts) {
+    const f = fin.get(c.id);
+    const ai = ias.get(c.id);
+    if (!f && !ai) continue;
+    const incCents = f?.inc || 0;
+    const recCents = f?.rec || 0;
+    const expCents = f?.exp || 0;
 
     const revBrl = fromCents(incCents) || 0;
     const recBrl = fromCents(recCents) || 0;
@@ -1061,6 +1084,10 @@ export function getClientProfitability({ days = 90 } = {}) {
 // VISÃO GERAL FINANCEIRA, FLUXO DE CAIXA REALIZADO×PREVISTO & DRE GERENCIAL
 // ============================================================================
 export function computeFinancialOverview({ days = 30, period = 'monthly' } = {}) {
+  return naRequisicao(`fin-overview:${days}:${period}`, () => computeFinancialOverviewAgora({ days, period }));
+}
+
+function computeFinancialOverviewAgora({ days = 30, period = 'monthly' } = {}) {
   const win = Math.max(1, Math.min(365, Number(days) || 30));
   const now = new Date();
   const todayStr = localDate(now);
@@ -1070,7 +1097,8 @@ export function computeFinancialOverview({ days = 30, period = 'monthly' } = {})
   // Atualiza status vencidos automaticamente (pending/partial com due_date < hoje)
   db.prepare("UPDATE fin_entries SET status = 'overdue' WHERE status IN ('pending','partial') AND due_date < ?").run(todayStr);
 
-  const entries = db.prepare("SELECT * FROM fin_entries WHERE status != 'canceled' ORDER BY due_date DESC, created_at DESC").all().map((r) => ({ ...r }));
+  // Sem copiar linha a linha ({ ...r }): com 20 mil lançamentos a cópia sozinha levava 0,7 s.
+  const entries = db.prepare("SELECT * FROM fin_entries WHERE status != 'canceled' ORDER BY due_date DESC, created_at DESC").all();
   const periodEntries = entries.filter((e) => e.competence_date >= sinceDate && e.competence_date <= todayStr);
 
   // 1. Separação rigorosa: Negociado (propostas) ≠ Vendas/Faturado (competência) ≠ Receita Recebida (caixa)
@@ -1171,7 +1199,7 @@ export function computeFinancialOverview({ days = 30, period = 'monthly' } = {})
   const bucketKey = (d) => (period === 'monthly' && win > 45 ? d.slice(0, 7) : d);
   for (const e of entries) {
     if (!['income', 'expense'].includes(e.entry_type)) continue;
-    const d = e.paid_at ? String(e.paid_at).slice(0, 10) : e.due_date;
+    const d = e.paid_at ? diaDaOperacao(e.paid_at) : e.due_date;
     if (d < sinceDate || d > futureDate) continue;
     const k = bucketKey(d);
     const cur = seriesMap.get(k) || { date: k, realizedIn: 0, realizedOut: 0, forecastIn: 0, forecastOut: 0 };
@@ -1366,35 +1394,11 @@ function parseCsvRows(text) {
   return { headers, records };
 }
 
+// Lido em JS (com limite de tamanho), sem abrir um Python síncrono a cada extrato.
 function extractXlsxToCsvText(buf) {
-  const tmp = path.join(os.tmpdir(), `zf-fin-${Date.now()}-${Math.random().toString(16).slice(2)}.xlsx`);
-  fs.writeFileSync(tmp, buf);
-  try {
-    const py = `
-import zipfile, xml.etree.ElementTree as ET, sys
-z = zipfile.ZipFile(sys.argv[1])
-ss = []
-if 'xl/sharedStrings.xml' in z.namelist():
-    root = ET.fromstring(z.read('xl/sharedStrings.xml'))
-    for si in root.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}si'):
-        ss.append(''.join(t.text or '' for t in si.iter('{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t')))
-sheet = [n for n in z.namelist() if n.startswith('xl/worksheets/sheet') and n.endswith('.xml')][0]
-root = ET.fromstring(z.read(sheet))
-ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
-for row in root.iter(ns+'row'):
-    vals = []
-    for c in row.findall(ns+'c'):
-        t = c.attrib.get('t')
-        v = c.find(ns+'v')
-        txt = v.text if v is not None else ''
-        if t == 's' and txt.isdigit(): txt = ss[int(txt)]
-        vals.append(str(txt).replace(';', ','))
-    print(';'.join(vals))
-`;
-    return execFileSync('python3', ['-c', py, tmp], { encoding: 'utf8', timeout: 10000 });
-  } finally {
-    try { fs.unlinkSync(tmp); } catch {}
-  }
+  return gradeDoXlsx(buf)
+    .map((linha) => Array.from(linha, (v) => String(v ?? '').replace(/;/g, ',')).join(';'))
+    .join('\n');
 }
 
 export function previewFinanceImport({ filename = 'extrato.csv', contentBase64 = '', rawText = '', mapping = null } = {}) {
@@ -1695,4 +1699,4 @@ export function compareFinancialPeriods({ days = 30 } = {}) {
   };
 }
 
-initFinanceV3Schema();
+aoAbrirUnidade(initFinanceV3Schema);

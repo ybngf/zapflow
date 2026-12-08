@@ -1,7 +1,10 @@
+import { NumerosWhatsApp } from './NumerosWhatsApp';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Building2,
+  Store,
   Bot,
   Calendar,
   Camera,
@@ -34,6 +37,9 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { RegrasDeTrabalho } from './RegrasDeTrabalho';
+import { AjustesDaUnidade } from './AjustesDaUnidade';
+import { Construtor } from './Construtor';
 import type { BootstrapData } from '../types';
 import { AudioWave, EnergyBar, RingGauge, SegmentBlocks } from './BentoWidgets';
 import { ThemeSettingsTab } from './ThemeSettingsTab';
@@ -41,7 +47,7 @@ import { GoogleCalendarConnectionPanel } from './GoogleCalendarConnectionPanel';
 import { emitZapFlowSync } from '../lib/liveSync';
 import { copyToClipboard } from '../lib/clipboard';
 
-export type SystemSubTab = 'provedores' | 'chaves' | 'configuracoes' | 'travas' | 'tema';
+export type SystemSubTab = 'provedores' | 'unidade' | 'chaves' | 'configuracoes' | 'regras' | 'construtor' | 'travas' | 'tema';
 
 type FieldDef = {
   id: string;
@@ -140,7 +146,27 @@ type GuardrailsState = {
   teto: { ligado: boolean; valorReais: number };
 };
 
+// Padrões da empresa (server/padroes.mjs): por grupo, a unidade herda ou usa a própria.
+export const GRUPOS_HERDAVEIS = ['ia', 'voz', 'transcricao', 'checkout', 'email', 'midia', 'apis_externas'];
+type InfoHeranca = { modo: 'herdar' | 'propria'; travado: boolean; padrao: string | null; propria: string | null };
+type VisaoHeranca = {
+  empresaId: string | null;
+  empresaNome: string;
+  variasUnidades: boolean;
+  naCentral: boolean;
+  podeEmpresa: boolean;
+  grupos: Record<string, InfoHeranca>;
+};
+
+export function abrirConexoesNaCentral() {
+  sessionStorage.setItem('zf-central-aba', 'conexoes');
+  window.dispatchEvent(new Event('zapflow:abrir-central'));
+}
+
 type Props = {
+  /** Editando o padrão de uma empresa (Central › Conexões): só os grupos herdáveis, sem as outras abas. */
+  nivelEmpresa?: string;
+  onPadraoSalvo?: () => void;
   subTab: SystemSubTab;
   onSubTabChange: (next: SystemSubTab) => void;
   initialGroup?: string;
@@ -213,6 +239,8 @@ function formatDateShort(iso: string | null) {
 }
 
 export function ConnectionsHub({
+  nivelEmpresa,
+  onPadraoSalvo,
   subTab,
   onSubTabChange,
   initialGroup,
@@ -226,7 +254,19 @@ export function ConnectionsHub({
   const [groups, setGroups] = useState<GroupDef[]>([]);
   const [resumo, setResumo] = useState<Record<string, GroupSummary>>({});
   const [webhooks, setWebhooks] = useState<Record<string, string[]>>({});
-  const [selectedGroupId, setSelectedGroupId] = useState<string>(initialGroup || 'whatsapp');
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(initialGroup || (nivelEmpresa ? 'ia' : 'whatsapp'));
+  const nivelQ = nivelEmpresa ? `?nivel=empresa&empresa=${encodeURIComponent(nivelEmpresa)}` : '';
+  const [heranca, setHeranca] = useState<VisaoHeranca | null>(null);
+  const carregarHeranca = useCallback(async () => {
+    if (nivelEmpresa) return;
+    try {
+      const r = await fetch('/api/padroes/unidade');
+      const out = await r.json();
+      if (out.ok) setHeranca(out);
+    } catch {
+      /* sem herança: tudo é da unidade */
+    }
+  }, [nivelEmpresa]);
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
   const [configOpen, setConfigOpen] = useState(false);
   const [fieldValues, setFieldValues] = useState<Record<string, string | boolean>>({});
@@ -271,21 +311,25 @@ export function ConnectionsHub({
   useEffect(() => {
     fetch('/api/whatsapp/webhook-info')
       .then((r) => (r.ok ? r.json() : null))
-      .then((info) => info?.token && setWebhookUrl(`${window.location.origin}${info.path}?token=${info.token}`))
+      .then((info) => info?.token && setWebhookUrl(`${window.location.origin}${info.path}${info.path.includes('?') ? '&' : '?'}token=${info.token}`))
       .catch(() => {});
   }, []);
 
+  // Abre no grupo pedido uma vez (quando o pedido muda), e não a cada recarga da lista.
+  const grupoInicialAplicado = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (initialGroup && groups.some((g) => g.id === initialGroup)) {
+    if (!initialGroup || grupoInicialAplicado.current === initialGroup) return;
+    if (groups.some((g) => g.id === initialGroup)) {
+      grupoInicialAplicado.current = initialGroup;
       setSelectedGroupId(initialGroup);
     }
   }, [initialGroup, groups]);
 
   const loadConnections = useCallback(async () => {
-    const r = await fetch('/api/system/connections');
+    const r = await fetch(`/api/system/connections${nivelQ}`);
     const out = await r.json();
     if (out.ok) {
-      const sorted = [...(out.groups || [])].sort(
+      const sorted = [...(out.groups || [])].filter((g: GroupDef) => !nivelEmpresa || GRUPOS_HERDAVEIS.includes(g.id)).sort(
         (a: GroupDef, b: GroupDef) =>
           (GROUP_ORDER.indexOf(a.id) === -1 ? 99 : GROUP_ORDER.indexOf(a.id)) -
           (GROUP_ORDER.indexOf(b.id) === -1 ? 99 : GROUP_ORDER.indexOf(b.id))
@@ -294,7 +338,7 @@ export function ConnectionsHub({
       setResumo(out.resumo || {});
       setWebhooks(out.webhooks || {});
     }
-  }, []);
+  }, [nivelQ, nivelEmpresa]);
 
   const loadApiHealth = useCallback(async () => {
     try {
@@ -338,11 +382,13 @@ export function ConnectionsHub({
 
   useEffect(() => {
     loadConnections();
+    void carregarHeranca();
+    if (nivelEmpresa) return;
     loadKeys();
     loadSystemConfig();
     loadGuardrails();
     loadApiHealth();
-  }, [loadConnections, loadKeys, loadSystemConfig, loadGuardrails, loadApiHealth]);
+  }, [loadConnections, carregarHeranca, nivelEmpresa, loadKeys, loadSystemConfig, loadGuardrails, loadApiHealth]);
 
   const activeGroup = useMemo(() => groups.find((g) => g.id === selectedGroupId) || groups[0] || null, [groups, selectedGroupId]);
   const groupSummary = activeGroup ? resumo[activeGroup.id] || { ativo: null, provedores: {} } : { ativo: null, provedores: {} };
@@ -386,7 +432,7 @@ export function ConnectionsHub({
     if (!activeGroup || !activeProvider || busy) return;
     setBusy(true); setError(''); setTestResult(null);
     try {
-      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}`, {
+      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}${nivelQ}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields: fieldValues, activate: true }),
@@ -396,9 +442,10 @@ export function ConnectionsHub({
       setResumo(out.resumo || {});
       setConfigOpen(false);
       await refreshBootstrap();
-      onToast(`${activeProvider.nome} salvo e ativado`);
+      onPadraoSalvo?.();
+      onToast(nivelEmpresa ? `${activeProvider.nome} agora é o padrão da empresa` : `${activeProvider.nome} salvo e ativado`);
       // Auto-test right after saving
-      const tr = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}/test`, { method: 'POST' });
+      const tr = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}/test${nivelQ}`, { method: 'POST' });
       const tout = await tr.json();
       setTestResult({ ok: Boolean(tout.ok), text: tout.ok ? tout.message : tout.error });
     } catch (err) {
@@ -412,12 +459,13 @@ export function ConnectionsHub({
     if (!activeGroup || !activeProvider || busy) return;
     setBusy(true); setError('');
     try {
-      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}/activate`, { method: 'POST' });
+      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}/activate${nivelQ}`, { method: 'POST' });
       const out = await r.json();
       if (!r.ok || !out.ok) throw new Error(out.error || 'Falha ao ativar.');
       setResumo(out.resumo || {});
       await refreshBootstrap();
-      onToast(`${activeProvider.nome} agora está em uso`);
+      onPadraoSalvo?.();
+      onToast(nivelEmpresa ? `${activeProvider.nome} agora é o padrão da empresa` : `${activeProvider.nome} agora está em uso`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao ativar.');
     } finally {
@@ -429,7 +477,7 @@ export function ConnectionsHub({
     if (!activeGroup || !activeProvider || busy) return;
     setBusy(true); setError(''); setTestResult(null);
     try {
-      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}/test`, { method: 'POST' });
+      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}/test${nivelQ}`, { method: 'POST' });
       const out = await r.json();
       setTestResult({ ok: Boolean(out.ok), text: out.ok ? out.message : out.error });
     } catch {
@@ -447,13 +495,14 @@ export function ConnectionsHub({
     }
     setBusy(true); setError('');
     try {
-      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}`, { method: 'DELETE' });
+      const r = await fetch(`/api/system/connections/${activeGroup.id}/${activeProvider.id}${nivelQ}`, { method: 'DELETE' });
       const out = await r.json();
       if (!r.ok || !out.ok) throw new Error(out.error || 'Falha ao apagar.');
       setResumo(out.resumo || {});
       setConfirmRemoveProvider(false);
       setConfigOpen(false);
       await refreshBootstrap();
+      onPadraoSalvo?.();
       onToast(`Chaves de ${activeProvider.nome} removidas`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao remover.');
@@ -672,20 +721,93 @@ export function ConnectionsHub({
   const activeKeysCount = useMemo(() => keys.filter((k) => Boolean(k.active)).length, [keys]);
 
   const savedCurrent = activeGroup && activeProvider ? resumo[activeGroup.id]?.provedores?.[activeProvider.id] : undefined;
+
+  // Herança: só aparece quando a empresa tem mais de uma unidade ou já tem padrão para o grupo.
+  const infoDe = (gid: string) => (!nivelEmpresa && heranca ? heranca.grupos[gid] : undefined);
+  const herdaDaEmpresa = (gid: string) => Boolean(infoDe(gid)?.modo === 'herdar' && infoDe(gid)?.padrao);
+  const infoGrupo = activeGroup ? infoDe(activeGroup.id) : undefined;
+  const herdando = activeGroup ? herdaDaEmpresa(activeGroup.id) : false;
+  const nomeDoProvedor = (gid: string, pid: string | null) => groups.find((g) => g.id === gid)?.provedores.find((p) => p.id === pid)?.nome || pid || '';
+  const mudarModo = async (modo: 'herdar' | 'propria') => {
+    if (!activeGroup || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await fetch('/api/padroes/unidade/modo', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grupo: activeGroup.id, modo }) });
+      const out = await r.json();
+      if (!r.ok || !out.ok) throw new Error(out.error || 'Não deu para mudar.');
+      setHeranca(out);
+      await loadConnections();
+      await refreshBootstrap();
+      onToast(modo === 'herdar' ? `${activeGroup.nome}: esta unidade volta para o padrão da empresa` : `${activeGroup.nome}: esta unidade passa a usar a própria`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não deu para mudar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const linkCentral = heranca?.podeEmpresa && heranca.naCentral && (
+    <button type="button" className="btn rdt-mini" onClick={abrirConexoesNaCentral}>
+      Padrão na Central
+    </button>
+  );
+  const faixaHeranca =
+    activeGroup && infoGrupo && GRUPOS_HERDAVEIS.includes(activeGroup.id) && (infoGrupo.padrao || heranca?.variasUnidades) ? (
+      <div className={`sys-heranca ${herdando ? 'herda' : ''}`} role="status">
+        <span className="sys-heranca-ic">{herdando ? <Building2 size={16} /> : <Store size={16} />}</span>
+        <span className="sys-heranca-txt">
+          {herdando ? (
+            <>
+              Esta unidade usa o padrão da empresa{heranca?.empresaNome ? ` ${heranca.empresaNome}` : ''}: <strong>{nomeDoProvedor(activeGroup.id, infoGrupo.padrao)}</strong>.
+              {infoGrupo.travado ? ' A empresa travou: todas as unidades usam este.' : ' Quem muda o padrão é a empresa.'}
+            </>
+          ) : infoGrupo.padrao ? (
+            <>
+              Esta unidade usa a própria. O padrão da empresa é <strong>{nomeDoProvedor(activeGroup.id, infoGrupo.padrao)}</strong>.
+            </>
+          ) : (
+            <>A empresa ainda não tem padrão para {activeGroup.nome}. O que você configurar aqui vale só para esta unidade.</>
+          )}
+        </span>
+        <span className="sys-heranca-acoes">
+          {herdando && !infoGrupo.travado && (
+            <button type="button" className="btn rdt-mini" disabled={busy} onClick={() => mudarModo('propria')}>
+              Usar uma própria
+            </button>
+          )}
+          {!herdando && infoGrupo.padrao && (
+            <button type="button" className="btn rdt-mini" disabled={busy} onClick={() => mudarModo('herdar')}>
+              Voltar ao padrão
+            </button>
+          )}
+          {linkCentral}
+        </span>
+      </div>
+    ) : null;
   const isCurrentActive = Boolean(activeGroup && activeProvider && groupSummary.ativo === activeProvider.id);
 
   return (
-    <div className="miolo sys-hub">
+    <div className={`miolo sys-hub ${nivelEmpresa ? 'sys-hub-empresa' : ''}`}>
+      {!nivelEmpresa && (
       <div className="toolbar-linha sys-toolbar">
         <div className="segmentado" role="tablist" aria-label="Módulos do sistema">
           <button type="button" role="tab" aria-selected={subTab === 'provedores'} className={subTab === 'provedores' ? 'active' : ''} onClick={() => onSubTabChange('provedores')}>
             Conexões
+          </button>
+          <button type="button" role="tab" aria-selected={subTab === 'unidade'} className={subTab === 'unidade' ? 'active' : ''} onClick={() => onSubTabChange('unidade')}>
+            Esta unidade
           </button>
           <button type="button" role="tab" aria-selected={subTab === 'chaves'} className={subTab === 'chaves' ? 'active' : ''} onClick={() => onSubTabChange('chaves')}>
             API e chaves
           </button>
           <button type="button" role="tab" aria-selected={subTab === 'configuracoes'} className={subTab === 'configuracoes' ? 'active' : ''} onClick={() => onSubTabChange('configuracoes')}>
             Conta e sistema
+          </button>
+          <button type="button" role="tab" aria-selected={subTab === 'regras'} className={subTab === 'regras' ? 'active' : ''} onClick={() => onSubTabChange('regras')}>
+            Regras de trabalho
+          </button>
+          <button type="button" role="tab" aria-selected={subTab === 'construtor'} className={subTab === 'construtor' ? 'active' : ''} onClick={() => onSubTabChange('construtor')}>
+            Construtor
           </button>
           <button type="button" role="tab" aria-selected={subTab === 'travas'} className={subTab === 'travas' ? 'active' : ''} onClick={() => onSubTabChange('travas')}>
             Travas ({activeGuardCount})
@@ -705,12 +827,14 @@ export function ConnectionsHub({
           )}
         </div>
       </div>
+      )}
 
       {error && <p className="proposal-error" role="alert">{error}</p>}
 
       {/* === SUB-ABA 1: CONEXÕES (Bento Health + 7 grupos Garimpo) === */}
       {subTab === 'provedores' && activeGroup && activeProvider && (
         <div className="sys-section">
+          {!nivelEmpresa && (
           <div className="bento-grid-4">
             <article className="bento-card sys-bento-click" onClick={() => { setSelectedGroupId('whatsapp'); setSelectedProviderId(resumo.whatsapp?.ativo || 'baileys'); }}>
               <div className="bento-head">
@@ -774,6 +898,7 @@ export function ConnectionsHub({
               <SegmentBlocks filled={Math.round((connectedGroupsCount / Math.max(1, groups.length)) * 5)} total={5} color="var(--tinta-1)" />
             </article>
           </div>
+          )}
 
           <nav className="sys-group-grid" aria-label="Grupos de conexão">
             {groups.map((g) => {
@@ -796,6 +921,7 @@ export function ConnectionsHub({
                     <strong>{g.nome}</strong>
                     <span className="sys-group-status">
                       <span className={`sys-dot ${activeId ? 'on' : 'off'}`} />
+                      {activeName && herdaDaEmpresa(g.id) && <span title="Padrão da empresa" aria-label="padrão da empresa" style={{ display: 'inline-flex' }}><Building2 size={11} /></span>}
                       <span>{activeName || 'não ligado'}</span>
                     </span>
                   </span>
@@ -804,6 +930,12 @@ export function ConnectionsHub({
             })}
           </nav>
 
+          {/* WhatsApp: vários números por unidade, cada um com o próprio provedor. */}
+          {faixaHeranca}
+          {activeGroup.id === 'whatsapp' ? (
+            <NumerosWhatsApp onToast={onToast} />
+          ) : herdando ? null : (
+          <>
           {activeGroup.multiplo && (
             <div className="sys-provider-grid" role="tablist" aria-label={activeGroup.pergunta}>
               {activeGroup.provedores.map((p) => {
@@ -823,7 +955,6 @@ export function ConnectionsHub({
                       <span className="sys-brand-tile">{PROVIDER_MONOGRAM[p.id] || p.id.slice(0, 2).toUpperCase()}</span>
                       <span style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                         {p.oficial && <span className="selo selo-ok">Oficial</span>}
-                        {p.riscoBan && <span className="selo selo-alerta">Não oficial · Risco de ban</span>}
                         {emUso ? (
                           <span className="selo selo-ok"><Check size={12} /> em uso</span>
                         ) : temSalvo ? (
@@ -945,16 +1076,6 @@ export function ConnectionsHub({
                     <Copy size={14} /> Copiar Webhook
                   </button>
                 </div>
-              </div>
-            )}
-
-            {/* Unofficial WhatsApp Ban Risk Warning Banner */}
-            {activeGroup.id === 'whatsapp' && activeProvider.riscoBan && (
-              <div className="sys-test-banner err" role="alert">
-                <AlertTriangle size={15} />
-                <span>
-                  <strong>API não oficial — risco de banimento:</strong> {activeProvider.nome} usa automação fora da API oficial da Meta e pode resultar em bloqueio ou banimento do número. Para produção no CRM, use a <strong>API Oficial da Meta (Cloud API)</strong>.
-                </span>
               </div>
             )}
 
@@ -1161,6 +1282,8 @@ export function ConnectionsHub({
                 </div>
               )}
             </section>
+          )}
+          </>
           )}
         </div>
       )}
@@ -1505,6 +1628,21 @@ export function ConnectionsHub({
           </ul>
         </div>
       )}
+
+      {subTab === 'unidade' && (
+        <AjustesDaUnidade
+          onToast={onToast}
+          irPara={(aba, grupo) => {
+            if (grupo) {
+              setSelectedGroupId(grupo);
+              setSelectedProviderId(resumo[grupo]?.ativo || '');
+            }
+            onSubTabChange(aba);
+          }}
+        />
+      )}
+      {subTab === 'regras' && <RegrasDeTrabalho onToast={onToast} />}
+      {subTab === 'construtor' && <Construtor onToast={onToast} />}
 
       {/* === SUB-ABA 4: TRAVAS (Bento Energy + Garimpo /travas) === */}
       {subTab === 'travas' && guardrails && (

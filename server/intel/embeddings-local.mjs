@@ -74,6 +74,10 @@ export function cosine(a, b) {
 }
 
 export function upsertLocalEmbedding(scope, refId, text) {
+  return upsertLocalEmbeddingDireto(scope, refId, text);
+}
+
+function upsertLocalEmbeddingDireto(scope, refId, text) {
   const body = String(text || '').slice(0, 4000);
   if (!body.trim()) return { ok: false };
   const vector = embedTextLocal(body);
@@ -135,6 +139,34 @@ export function localVectorSearch(question, { limit = 12, scopes = null } = {}) 
 
 /** Reindexa CRM + knowledge + learnings com embed local. */
 export function reindexLocalEmbeddings() {
+  // Só recalcula o que mudou (o hash do texto bate = pula) e grava tudo numa transação.
+  const ja = new Map(db.prepare('SELECT scope, ref_id, text_hash FROM consult_embeddings').all().map((r) => [`${r.scope}\u0000${r.ref_id}`, r.text_hash]));
+  const upsertLocalEmbedding = (scope, refId, text) => {
+    const body = String(text || '').slice(0, 4000);
+    if (!body.trim()) return;
+    const h = crypto.createHash('sha1').update(body).digest('hex').slice(0, 16);
+    if (ja.get(`${scope}\u0000${refId}`) === h) return;
+    upsertLocalEmbeddingDireto(scope, refId, body);
+  };
+  // Se já houver uma transação aberta (chamada de dentro de outra), roda dentro dela.
+  let abriu = false;
+  try {
+    db.exec('BEGIN');
+    abriu = true;
+  } catch {
+    /* já em transação */
+  }
+  try {
+    const r = reindexEmbeddingsDentro(upsertLocalEmbedding);
+    if (abriu) db.exec('COMMIT');
+    return r;
+  } catch (err) {
+    if (abriu) db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function reindexEmbeddingsDentro(upsertLocalEmbedding) {
   let n = 0;
   const contacts = db
     .prepare('SELECT id, name, notes, email, city, stage, origin_campaign FROM contacts')

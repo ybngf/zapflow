@@ -107,7 +107,7 @@ function buildBarsSvg(items: BarItem[]): string {
     svg += `<text x="0" y="${y + 12}" font-size="9.5" fill="${TEXT_SECONDARY}" font-family="Plus Jakarta Sans,Inter,sans-serif">${escapeHtml(trunc(it.label, 22))}</text>`;
     svg += `<rect x="132" y="${y + 2}" width="200" height="12" rx="6" fill="#F1F5F9"/>`;
     svg += `<rect x="132" y="${y + 2}" width="${w}" height="12" rx="6" fill="${TEAL}"/>`;
-    svg += `<text x="340" y="${y + 12}" font-size="9.5" font-weight="700" fill="${TEXT_PRIMARY}" font-family="IBM Plex Mono,monospace">${escapeHtml(it.formatted ?? String(it.value))}</text>`;
+    svg += `<text x="340" y="${y + 12}" font-size="9.5" font-weight="700" fill="${TEXT_PRIMARY}" font-family="Plus Jakarta Sans,system-ui,sans-serif">${escapeHtml(it.formatted ?? String(it.value))}</text>`;
   });
   svg += '</svg>';
   return svg;
@@ -280,7 +280,6 @@ export function buildExecutiveReportHtml(spec: ExecutiveReportSpec): string {
 <body>
   ${coverPage}
   ${sectionPages}
-  <script>window.addEventListener('load', () => { setTimeout(() => window.print(), 220); });</script>
 </body>
 </html>`;
 }

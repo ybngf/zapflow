@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { MaisItens, useAosPoucos } from './ui/AosPoucos';
+import { BuscaCliente } from './ui/BuscaCliente';
 import {
   ArrowLeft,
   ArrowRight,
@@ -29,6 +31,7 @@ import { ProposalA4Editor } from './ProposalA4Editor';
 import { DEFAULT_PROPOSAL_MARGINS, type ProposalMarginsCm } from '../lib/proposal-a4';
 import { getA4Theme, type A4ThemeId } from '../lib/a4-layout-themes';
 import { copyToClipboard } from '../lib/clipboard';
+import { PropostaNegocio } from './PropostaNegocio';
 
 type DocType = 'proposta' | 'contrato' | 'aviso';
 
@@ -108,6 +111,7 @@ export function ProposalsModule({
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [openedId, setOpenedId] = useState<string | null>(null);
+  const [aceiteAberto, setAceiteAberto] = useState(false);
   const [previewMode, setPreviewMode] = useState<'a4' | 'document' | 'whatsapp'>('a4');
 
   // Templates state
@@ -174,6 +178,7 @@ export function ProposalsModule({
       }),
     [proposals, typeFilter, statusFilter, search]
   );
+  const paginaDocs = useAosPoucos(shown, 60, [typeFilter, statusFilter, search]);
 
   const shownTemplates = useMemo(
     () => templates.filter((t) => (typeFilter === 'all' ? true : t.doc_type === typeFilter)),
@@ -552,7 +557,7 @@ export function ProposalsModule({
             {opened.status === 'draft' && <button type="button" className="btn" onClick={() => startEdit(opened)}>Editar</button>}
             {opened.status === 'sent' && (
               <>
-                <button type="button" className="btn btn-acao" disabled={busy} onClick={() => changeStatus('accepted')}><Check size={15} /> Aceito</button>
+                <button type="button" className="btn btn-acao" disabled={busy} onClick={() => (dt === 'aviso' ? changeStatus('accepted') : setAceiteAberto(true))}><Check size={15} /> Aceito</button>
                 <button type="button" className="btn" disabled={busy} onClick={() => changeStatus('rejected')}>Recusado</button>
               </>
             )}
@@ -591,6 +596,19 @@ export function ProposalsModule({
             <span>3</span> {opened.status === 'rejected' ? 'Recusado' : 'Concluído / Aceito'}
           </li>
         </ol>
+
+        {dt !== 'aviso' && (
+          <PropostaNegocio
+            key={opened.id}
+            propostaId={opened.id}
+            status={opened.status}
+            products={products}
+            aceiteAberto={aceiteAberto}
+            abrirAceite={() => setAceiteAberto(true)}
+            fecharAceite={() => setAceiteAberto(false)}
+            onMudou={refresh}
+          />
+        )}
 
         {previewMode === 'a4' ? (
           <ProposalA4Editor proposal={opened} contact={contact} pixKey={pixKey} />
@@ -668,14 +686,14 @@ export function ProposalsModule({
           <div className="proposal-fields">
             <label>
               Cliente do CRM (puxa dossiê, conversas, pedidos e WhatsApp)
-              <select required disabled={Boolean(draft.id)} value={draft.contact_id} onChange={(e) => setDraft({ ...draft, contact_id: e.target.value })}>
-                <option value="">Selecione um cliente</option>
-                {contacts.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {c.stage} {c.deal_value ? `(${money(c.deal_value)})` : ''}
-                  </option>
-                ))}
-              </select>
+              <BuscaCliente
+                required
+                disabled={Boolean(draft.id)}
+                clientes={contacts}
+                valor={draft.contact_id}
+                onChange={(id) => setDraft({ ...draft, contact_id: id })}
+                detalhe={(c) => [c.stage, (c as Contact).deal_value ? money((c as Contact).deal_value) : ''].filter(Boolean).join(' · ')}
+              />
             </label>
 
             {draft.mode === 'ai' && !draft.id && (
@@ -993,7 +1011,7 @@ export function ProposalsModule({
         <section className="proposal-table-card">
           {shown.length > 0 ? (
             <div className="proposal-table">
-              {shown.map((p) => {
+              {paginaDocs.itens.map((p) => {
                 const dt: DocType = p.doc_type || 'proposta';
                 return (
                   <div key={p.id} className="proposal-table-row" onClick={() => { setOpenedId(p.id); setPreviewMode('a4'); }}>
@@ -1019,6 +1037,7 @@ export function ProposalsModule({
                   </div>
                 );
               })}
+              <MaisItens resta={paginaDocs.resta} total={paginaDocs.total} passo={paginaDocs.passo} onMais={paginaDocs.mais} />
             </div>
           ) : (
             <div className="proposal-empty-full">
