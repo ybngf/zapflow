@@ -42,7 +42,11 @@ export function GoogleCalendarConnectionPanel({ initialStatus, refreshBootstrap,
       onToast('Conta Google Calendar conectada com sucesso!');
       refreshBootstrap();
     } else if (params.get('gcal') === 'error') {
-      onToast(`Erro na conexão Google: ${params.get('reason') || 'autorização cancelada'}`);
+      const motivo = params.get('reason') || 'autorização cancelada';
+      // Fica na tela: um aviso de poucos segundos passava despercebido e parecia que tinha conectado.
+      const dica = /client secret/i.test(motivo) ? ' Cole o Client Secret de novo (o do mesmo cliente OAuth), salve e reconecte.' : '';
+      setTestResult({ ok: false, msg: `O Google não conectou: ${motivo}${dica}` });
+      onToast(`Erro na conexão Google: ${motivo}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -246,6 +250,7 @@ export function GoogleCalendarConnectionPanel({ initialStatus, refreshBootstrap,
           <label className="rotulo">OAuth Client ID (Google Cloud)</label>
           <input
             className="input"
+            autoComplete="off"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
             placeholder="xxxx.apps.googleusercontent.com"
@@ -256,6 +261,7 @@ export function GoogleCalendarConnectionPanel({ initialStatus, refreshBootstrap,
           <input
             className="input"
             type="password"
+            autoComplete="new-password"
             value={clientSecret}
             onChange={(e) => setClientSecret(e.target.value)}
             placeholder={status?.hasClientSecret ? '•••••••• (deixe vazio para manter)' : 'GOCSPX-...'}
