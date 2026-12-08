@@ -382,8 +382,20 @@ export const CONNECTION_GROUPS = [
     id: 'email',
     nome: 'E-mail',
     pergunta: 'Por onde saem avisos e cópias de propostas por e-mail?',
-    multiplo: false,
+    multiplo: true,
     provedores: [
+      {
+        id: 'smtp',
+        nome: 'SMTP (seu e-mail)',
+        resumo: 'Qualquer caixa de e-mail ou servidor SMTP: Gmail, Outlook, Zoho, Hostinger, o e-mail do seu domínio.',
+        campos: [
+          { id: 'host', rotulo: 'Servidor SMTP', exemplo: 'smtp.seudominio.com' },
+          { id: 'porta', rotulo: 'Porta', opcional: true, exemplo: '587', dica: '587 usa STARTTLS; 465 usa SSL. Vazio = 587.' },
+          { id: 'usuario', rotulo: 'Usuário', opcional: true, exemplo: 'avisos@seudominio.com' },
+          { id: 'senha', rotulo: 'Senha', secreto: true, opcional: true, dica: 'No Gmail e no Outlook, use uma senha de app.' },
+          { id: 'remetente', rotulo: 'Remetente', exemplo: 'ZapFlow <avisos@seudominio.com>' },
+        ],
+      },
       {
         id: 'resend',
         nome: 'Resend',
@@ -955,6 +967,10 @@ export function registerSystemRoutes(app, deps) {
       if (groupId === 'whatsapp' && providerId === 'ementaizap') {
         const { getEmentaiZapStatus } = await import('./whatsapp-dispatcher.mjs');
         return res.json(await getEmentaiZapStatus());
+      }
+      if (groupId === 'email') {
+        const { testarEmail } = await import('./email.mjs');
+        return res.json(await testarEmail(providerId, req.authUser?.email));
       }
       if (groupId === 'ia') {
         const { testConsultAiConnection } = await import('./ai.mjs');

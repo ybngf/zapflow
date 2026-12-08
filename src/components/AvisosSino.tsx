@@ -37,6 +37,7 @@ export function AvisosSino({ onAbrir }: { onAbrir: (destino: DestinoAviso) => vo
   const [dados, setDados] = useState<{ avisos: Aviso[]; naoLidos: number }>({ avisos: [], naoLidos: 0 });
   const [aberto, setAberto] = useState(false);
   const [verWhats, setVerWhats] = useState(false);
+  const [verEmail, setVerEmail] = useState(false);
   const [todosAgora, setTodosAgora] = useState(false);
   const caixa = useRef<HTMLDivElement>(null);
 
@@ -107,11 +108,13 @@ export function AvisosSino({ onAbrir }: { onAbrir: (destino: DestinoAviso) => vo
           <div className="sino-topo">
             <strong>Avisos</strong>
             <button type="button" className={`btn btn-quieto sino-mini${verWhats ? ' on' : ''}`} onClick={() => setVerWhats(!verWhats)} aria-expanded={verWhats}><MessageCircle size={14} /> No WhatsApp</button>
+            <button type="button" className={`btn btn-quieto sino-mini${verEmail ? ' on' : ''}`} onClick={() => setVerEmail(!verEmail)} aria-expanded={verEmail}>Por e-mail</button>
             {dados.naoLidos > 0 && (
               <button type="button" className="btn btn-quieto sino-mini" onClick={() => marcar()}><CheckCheck size={14} /> Marcar todos como lidos</button>
             )}
           </div>
           {verWhats && <AvisoNoWhats />}
+          {verEmail && <AvisoPorEmail />}
           {dados.avisos.length ? (
             <ul className={`sino-lista${todosAgora ? ' is-todos' : ''}`}>
               {dados.avisos.map((a, i) => {
@@ -220,6 +223,61 @@ function AvisoNoWhats() {
       </div>
       {p.podeTodos && <label className="pp-check"><input type="checkbox" checked={p.todos} onChange={(e) => salvar({ todos: e.target.checked })} /> Todos os avisos da unidade (não só os meus)</label>}
       <small>Das 22h às 7h não mando: fica só aqui no sino.</small>
+      {estado && <small role="status">{estado}</small>}
+      {p.envios.length > 0 && (
+        <small className="sino-whats-envios">Últimos: {p.envios.slice(0, 3).map((e) => `${e.titulo} (${STATUS_ENVIO[e.status] || e.status})`).join(' · ')}</small>
+      )}
+    </div>
+  );
+}
+
+type PrefEmail = { email: string; ativo: boolean; propostas: boolean; todos: boolean; salvo: boolean; podeTodos: boolean; configurado: boolean; envios: { status: string; motivo: string; em: string; titulo: string }[] };
+
+/** Cada pessoa liga os avisos e as cópias de propostas no próprio e-mail (sai por Conexões → E-mail). */
+function AvisoPorEmail() {
+  const [p, setP] = useState<PrefEmail | null>(null);
+  const [email, setEmail] = useState('');
+  const [estado, setEstado] = useState('');
+  useEffect(() => {
+    chamar<PrefEmail>('/api/avisos/email').then((r) => (setP(r), setEmail(r.email)), () => setP(null));
+  }, []);
+  if (!p) return null;
+  const salvar = async (mudar: Partial<PrefEmail>) => {
+    setEstado('');
+    try {
+      const r = await chamar<PrefEmail>('/api/avisos/email', { method: 'PUT', body: { email, ativo: p.ativo, propostas: p.propostas, todos: p.todos, ...mudar } });
+      setP(r);
+      setEstado('Salvo.');
+    } catch (e) {
+      setEstado(e instanceof Error ? e.message : 'Não salvou.');
+    }
+  };
+  return (
+    <div className="sino-whats">
+      {!p.configurado && <small className="sino-whats-off">O envio de e-mail ainda não foi configurado em Conexões → E-mail.</small>}
+      <label className="pp-check"><input type="checkbox" checked={p.ativo} onChange={(e) => salvar({ ativo: e.target.checked })} /> Receber meus avisos por e-mail</label>
+      <label className="pp-check"><input type="checkbox" checked={p.propostas} onChange={(e) => salvar({ propostas: e.target.checked })} /> Receber cópia das propostas enviadas</label>
+      {p.podeTodos && <label className="pp-check"><input type="checkbox" checked={p.todos} onChange={(e) => salvar({ todos: e.target.checked })} /> Todos os avisos da unidade (não só os meus)</label>}
+      <div className="sino-whats-linha">
+        <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Seu e-mail" aria-label="Seu e-mail" />
+        <button type="button" className="btn btn-quieto" onClick={() => salvar({})}>Salvar</button>
+        {p.salvo && (
+          <button
+            type="button"
+            className="btn btn-quieto"
+            onClick={async () => {
+              try {
+                await chamar('/api/avisos/email/teste', { method: 'POST' });
+                setEstado('Mandei um teste.');
+              } catch (e) {
+                setEstado(e instanceof Error ? e.message : 'Não enviou.');
+              }
+            }}
+          >
+            Testar
+          </button>
+        )}
+      </div>
       {estado && <small role="status">{estado}</small>}
       {p.envios.length > 0 && (
         <small className="sino-whats-envios">Últimos: {p.envios.slice(0, 3).map((e) => `${e.titulo} (${STATUS_ENVIO[e.status] || e.status})`).join(' · ')}</small>

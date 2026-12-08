@@ -33,6 +33,8 @@ import {
 } from './ai.mjs';
 import { NICHE_PACKS, queryDataJudProcess, auditLeadWebsite, runNutriAssessment } from './packs.mjs';
 import { connectWhatsApp, disconnectWhatsApp, sendWhatsAppAudio } from './baileys.mjs';
+import { emailValido, enviarEmail } from './email.mjs';
+import { copiarPropostaPorEmail } from './avisos-email.mjs';
 import { numeroDoTelefone, pastaDeMidia, retomarNumerosDaUnidade } from './wa-numeros.mjs';
 import { registerNumerosRoutes } from './wa-numeros-routes.mjs';
 import { registerMapaRoutes } from './mapa.mjs';
@@ -1892,7 +1894,27 @@ app.post('/api/proposals/:id/send', async (req, res) => {
   db.prepare('INSERT INTO messages (id, contact_id, sender, agent_name, body, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     uid('msg'), contact.id, 'ai', 'Marcos · Oferta & Proposta', prop.content_md, JSON.stringify({ proposalId: prop.id, ...wa }), now
   );
+  copiarPropostaPorEmail({ proposta: prop, cliente: contact, autorId: req.authUser?.id, canal: 'WhatsApp' });
   res.json({ ok: true, ...wa });
+});
+
+app.post('/api/proposals/:id/enviar-email', async (req, res) => {
+  const prop = db.prepare('SELECT * FROM proposals WHERE id = ?').get(req.params.id);
+  if (!prop) return res.status(404).json({ ok: false, error: 'Proposta não encontrada.' });
+  if (!['draft', 'sent'].includes(prop.status)) return res.status(409).json({ ok: false, error: 'Esta proposta já foi encerrada.' });
+  const contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(prop.contact_id);
+  if (!contact) return res.status(404).json({ ok: false, error: 'Contato não encontrado.' });
+  const para = String(req.body?.email || contact.email || '').trim();
+  if (!emailValido(para)) return res.status(400).json({ ok: false, error: 'Informe o e-mail do cliente.' });
+  const envio = await enviarEmail({ para, assunto: prop.title, texto: prop.content_md, responderPara: req.authUser?.email });
+  if (!envio.sent) return res.status(409).json({ ok: false, error: envio.reason });
+  if (!contact.email) db.prepare('UPDATE contacts SET email = ? WHERE id = ?').run(para, contact.id);
+  if (prop.status === 'draft') {
+    db.prepare("UPDATE proposals SET status = 'sent' WHERE id = ?").run(prop.id);
+    aoEnviarProposta(prop.id, autorDaRequisicao(req));
+  }
+  copiarPropostaPorEmail({ proposta: prop, cliente: contact, autorId: req.authUser?.id, canal: 'e-mail' });
+  res.json({ ok: true, para });
 });
 
 app.post('/api/proposals/:id/duplicate', (req, res) => {

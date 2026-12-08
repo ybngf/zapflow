@@ -118,6 +118,13 @@ O mesmo webhook aceita payloads de Evolution, Z-API, UAZAPI, WAHA e [Ementai Zap
 
 **Ementai Zap:** em **Conexões → WhatsApp → Ementai Zap**, cole a API key do número (a URL da API é opcional; o padrão é `https://zap.ementai.com.br/api`). O envio usa `POST /v1/send` e o botão **Testar** consulta `/v1/status`. No painel do Ementai Zap, cadastre como webhook a URL mostrada no ZapFlow e copie o segredo do webhook para o campo **Segredo do webhook (HMAC)**: com ele salvo, o ZapFlow só aceita eventos com `x-ementai-signature` válida e de até 5 minutos.
 
+### E-mail: avisos e propostas
+
+Em **Conexões → E-mail**, escolha **SMTP** (qualquer caixa: servidor, porta 587 ou 465, usuário, senha e remetente) ou **Resend** (API key). O botão **Testar** manda um e-mail para a conta logada.
+
+- **Avisos:** no sino, **Por e-mail**, cada pessoa liga os próprios avisos, as cópias das propostas enviadas e, se tiver permissão, todos os avisos da unidade.
+- **Propostas:** no documento, o botão **E-mail** envia o texto ao cliente (a resposta volta para o seu e-mail) e salva o endereço no contato.
+
 > 🔐 **O webhook tem token.** Sem a assinatura da Meta, a mensagem só entra se vier com o token secreto (`?token=zwh_...` na URL ou no header `X-ZapFlow-Token`). Copie a URL completa em **Conexões → WhatsApp** e cadastre no seu gateway. **Se você já usava Evolution, Z-API, UAZAPI ou WAHA, troque a URL cadastrada pela nova**, senão as mensagens param de chegar.
 
 ### Respostas automáticas

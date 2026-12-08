@@ -215,6 +215,7 @@ const PROVIDER_MONOGRAM: Record<string, string> = {
   stripe: 'St',
   asaas: 'As',
   resend: 'Re',
+  smtp: '@',
   google_calendar: 'GC',
   datajud_cnj: 'DJ',
   webhook_padrao: 'WH',

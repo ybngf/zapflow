@@ -11,6 +11,7 @@ import { ehDono, idsDasUnidadesAtivas, redeDb } from './rede.mjs';
 import { permissoesNaUnidade, temEspecial } from './permissoes.mjs';
 import { lerAjuste } from './ajustes.mjs';
 import { listarProcessos } from './processos.mjs';
+import { avisarPorEmail, registerAvisosEmailRoutes } from './avisos-email.mjs';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS avisos (
@@ -43,6 +44,9 @@ export function criarAviso({ chave, tipo, titulo, texto = '', clienteId = null, 
     .run(id, String(chave).slice(0, 300), tipo, String(titulo).slice(0, 200), String(texto).slice(0, 600), clienteId, processoId, responsavelId, new Date().toISOString());
   if (r.changes > 0) {
     const unidade = unidadeAtualId();
+    setImmediate(() =>
+      naUnidade(unidade, () => avisarPorEmail({ id, titulo: String(titulo).slice(0, 200), texto: String(texto).slice(0, 600), responsavelId, unidade })).catch?.((e) => console.warn('[avisos/email]', e.message))
+    );
     setImmediate(() =>
       naUnidade(unidade, () => avisarPorWhatsApp({ id, tipo, titulo: String(titulo).slice(0, 200), texto: String(texto).slice(0, 600), responsavelId, unidade })).catch?.((e) => console.warn('[avisos/whats]', e.message))
     );
@@ -243,6 +247,7 @@ function marcarLidos(req, ids) {
 }
 
 export function registerAvisosRoutes(app) {
+  registerAvisosEmailRoutes(app);
   app.get('/api/avisos', (req, res) => {
     try {
       verificarSePreciso();

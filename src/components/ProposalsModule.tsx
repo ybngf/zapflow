@@ -128,6 +128,8 @@ export function ProposalsModule({
   // Creation / AI Generation drawer
   const [draft, setDraft] = useState<GenerateDraft | null>(null);
   const [sendId, setSendId] = useState<string | null>(null);
+  const [emailId, setEmailId] = useState<string | null>(null);
+  const [emailPara, setEmailPara] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -187,6 +189,7 @@ export function ProposalsModule({
 
   const opened = proposals.find((p) => p.id === openedId) || null;
   const sendProposal = proposals.find((p) => p.id === sendId) || null;
+  const emailProposal = proposals.find((p) => p.id === emailId) || null;
   const contact = contacts.find((c) => c.id === opened?.contact_id);
 
   const totals = useMemo(() => {
@@ -364,6 +367,29 @@ export function ProposalsModule({
       const out = await response.json();
       if (!response.ok) throw new Error(out.error || 'Não foi possível enviar.');
       setSendId(null);
+      await refresh();
+    } catch (err) { setError(err instanceof Error ? err.message : 'Falha no envio.'); }
+    finally { setBusy(false); }
+  };
+
+  const abrirEmail = (item: ProposalItem) => {
+    setError('');
+    setEmailPara(contacts.find((c) => c.id === item.contact_id)?.email || '');
+    setEmailId(item.id);
+  };
+
+  const sendEmail = async () => {
+    if (!emailProposal || busy) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/proposals/${emailProposal.id}/enviar-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailPara }),
+      });
+      const out = await response.json();
+      if (!response.ok) throw new Error(out.error || 'Não foi possível enviar.');
+      setEmailId(null);
       await refresh();
     } catch (err) { setError(err instanceof Error ? err.message : 'Falha no envio.'); }
     finally { setBusy(false); }
@@ -554,6 +580,11 @@ export function ProposalsModule({
                 <Send size={15} /> Enviar
               </button>
             )}
+            {(opened.status === 'draft' || opened.status === 'sent') && (
+              <button type="button" className="btn" onClick={() => abrirEmail(opened)}>
+                <Send size={15} /> E-mail
+              </button>
+            )}
             {opened.status === 'draft' && <button type="button" className="btn" onClick={() => startEdit(opened)}>Editar</button>}
             {opened.status === 'sent' && (
               <>
@@ -633,7 +664,7 @@ export function ProposalsModule({
         )}
 
         {draft && renderDraftDrawer()}
-        {sendProposal && renderSendModal()}
+        {sendProposal && renderSendModal()}{emailProposal && renderEmailModal()}
       </div>
     );
   }
@@ -868,6 +899,27 @@ export function ProposalsModule({
             </button>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  function renderEmailModal() {
+    if (!emailProposal) return null;
+    return (
+      <div className="proposal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setEmailId(null); }}>
+        <form className="proposal-send-confirm" role="dialog" aria-modal="true" aria-labelledby="proposal-email-title" onSubmit={(e) => { e.preventDefault(); void sendEmail(); }}>
+          <h3 id="proposal-email-title">Enviar este documento por e-mail?</h3>
+          <p>Para {contacts.find((c) => c.id === emailProposal.contact_id)?.name || emailProposal.contact_name} · {money(emailProposal.amount)}</p>
+          <input className="input" type="email" required value={emailPara} onChange={(e) => setEmailPara(e.target.value)} placeholder="E-mail do cliente" aria-label="E-mail do cliente" />
+          <pre>{emailProposal.content_md}</pre>
+          {error && <p className="proposal-error" role="alert">{error}</p>}
+          <div className="proposal-drawer-actions">
+            <button type="button" className="btn" onClick={() => setEmailId(null)}>Voltar</button>
+            <button type="submit" className="btn btn-acao" disabled={busy}>
+              <Send size={15} /> {busy ? 'Enviando…' : 'Enviar e-mail'}
+            </button>
+          </div>
+        </form>
       </div>
     );
   }
@@ -1147,7 +1199,7 @@ export function ProposalsModule({
 
       {draft && renderDraftDrawer()}
       {importDrawer && renderImportDrawer()}
-      {sendProposal && renderSendModal()}
+      {sendProposal && renderSendModal()}{emailProposal && renderEmailModal()}
     </div>
   );
 }

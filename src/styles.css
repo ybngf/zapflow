@@ -23730,7 +23730,6 @@ button.gst-num:hover { border-color: var(--tinta-3); }
 .rgc { border-radius: 22px; box-shadow: var(--sombra-card); }
 .crn-topo { border-radius: var(--raio-pilula); }
 .sino-whats { border-radius: 16px; }
-=======
 /* Foto recebida do cliente: borrada até o atendente decidir ver. */
 .chat-img-oculta {
   position: relative;
